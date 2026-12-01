@@ -194,7 +194,7 @@ func (s *Server) addMCPServiceDiagnostics(server *mcp.Server) {
 			"storage_sources": sources, "unattributed_containers": view.runtime.byService[0],
 			"host_sampled_at": view.host.at.UTC(), "host": mcpHostResources(view.host),
 			"host_status": mcpHostStatuses(view.host, hostPolicy), "host_alert_policy": hostPolicy,
-			"disks": mcpDiskUsages(disks),
+			"disks":              mcpDiskUsages(disks),
 			"runtime_sampled_at": view.runtime.at.UTC(), "storage_sampled_at": view.storage.at.UTC(),
 			"total_runtime": mcpResourceValues(view.runtimeFor(-1)), "total_storage": mcpResourceValues(view.storageFor(-1)),
 			"unattributed_runtime": mcpResourceValues(view.runtimeFor(0)), "unattributed_storage": mcpResourceValues(view.storageFor(0))}, nil
