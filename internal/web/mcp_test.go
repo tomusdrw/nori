@@ -59,7 +59,7 @@ func TestMCPServiceLifecycleAndScopes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(listed.Tools) != 40 {
+	if len(listed.Tools) != 43 {
 		t.Fatalf("tools=%d", len(listed.Tools))
 	}
 	for _, tool := range listed.Tools {
@@ -208,12 +208,45 @@ func TestMCPServiceLifecycleAndScopes(t *testing.T) {
 	if !bytes.Contains(revisionData, []byte("echo ok")) {
 		t.Fatalf("expected saved deployment script: %s", revisionData)
 	}
+	if err := st.SaveResourceSnapshot(ctx, "host", store.ResourceSnapshot{
+		At: time.Now(), Readings: []store.ResourceReading{{
+			Key: "host:system", Name: "Machine", Kind: "host", State: "available",
+			Values: map[string]float64{"cpu": 18.5, "cpus": 4, "load1": 0.4, "load5": 0.3, "load15": 0.2, "memory": 4 << 30, "memory_total": 16 << 30, "memory_percent": 25},
+		}},
+	}); err != nil {
+		t.Fatal(err)
+	}
 	historicalResources := call("get_service_resource_history", map[string]any{"service_id": svc.ID, "range": "1h"}, false)
 	resourceData, _ = json.Marshal(historicalResources.StructuredContent)
 	if !bytes.Contains(resourceData, []byte(`"cpu":42`)) || bytes.Contains(resourceData, []byte("outside-container")) {
 		t.Fatalf("expected saved service-specific measurement: %s", resourceData)
 	}
-	call("get_instance_resources", map[string]any{}, false)
+	instanceResources := call("get_instance_resources", map[string]any{}, false)
+	instanceData, _ := json.Marshal(instanceResources.StructuredContent)
+	for _, expected := range []string{`"host"`, `"cpu":{"partial":false,"unlimited":false,"value":18.5}`, `"host_status"`, `"host_alert_policy"`, `"disks"`, `"used_percent"`} {
+		if !bytes.Contains(instanceData, []byte(expected)) {
+			t.Fatalf("get_instance_resources missing %s: %s", expected, instanceData)
+		}
+	}
+	hostAlerts := call("get_host_resource_alerts", map[string]any{}, false)
+	hostAlertData, _ := json.Marshal(hostAlerts.StructuredContent)
+	if !bytes.Contains(hostAlertData, []byte(`"cpu_warning_percent":80`)) {
+		t.Fatalf("get_host_resource_alerts missing defaults: %s", hostAlertData)
+	}
+	updatedHostAlerts := call("update_host_resource_alerts", map[string]any{"cpu_warning_percent": 70, "sustained_minutes": 4}, false)
+	updatedHostAlertData, _ := json.Marshal(updatedHostAlerts.StructuredContent)
+	if !bytes.Contains(updatedHostAlertData, []byte(`"cpu_warning_percent":70`)) || !bytes.Contains(updatedHostAlertData, []byte(`"cpu_critical_percent":95`)) || !bytes.Contains(updatedHostAlertData, []byte(`"sustained_minutes":4`)) {
+		t.Fatalf("update_host_resource_alerts did not preserve/update fields: %s", updatedHostAlertData)
+	}
+	call("update_host_resource_alerts", map[string]any{"cpu_warning_percent": 98, "cpu_critical_percent": 90}, true)
+	instanceHistory := call("get_instance_resource_history", map[string]any{"range": "1h"}, false)
+	instanceHistoryData, _ := json.Marshal(instanceHistory.StructuredContent)
+	for _, expected := range []string{`"average":18.5`, `"peak":18.5`, `"memory_percent"`, `"host:system"`} {
+		if !bytes.Contains(instanceHistoryData, []byte(expected)) {
+			t.Fatalf("get_instance_resource_history missing %s: %s", expected, instanceHistoryData)
+		}
+	}
+	call("get_instance_resource_history", map[string]any{"range": "invalid"}, true)
 	staleVersion := svc.ConfigVersion
 	call("set_service_secret", map[string]any{"service_id": svc.ID, "expected_config_version": staleVersion, "key": "SECRET", "value": "unlisted"}, false)
 	stale := call("set_service_secret", map[string]any{"service_id": svc.ID, "expected_config_version": staleVersion, "key": "SECRET", "value": "must-not-appear"}, true)
@@ -434,6 +467,10 @@ func TestMCPServiceLifecycleAndScopes(t *testing.T) {
 	scopes.Store("nori:read")
 	call("get_service_environment", args, false)
 	call("get_service_resources", args, false)
+	call("get_instance_resources", map[string]any{}, false)
+	call("get_instance_resource_history", map[string]any{"range": "24h"}, false)
+	call("get_host_resource_alerts", map[string]any{}, false)
+	call("update_host_resource_alerts", map[string]any{"cpu_warning_percent": 75}, true)
 	call("update_service_resource_settings", map[string]any{"service_id": svc.ID, "usage_bytes": 10}, true)
 	call("set_service_secret", map[string]any{"service_id": svc.ID, "key": "SECRET", "value": "forbidden"}, true)
 	call("delete_service", args, true)

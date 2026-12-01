@@ -124,6 +124,9 @@ func TestRuntimeCollectionContinuesWhileStorageWaits(t *testing.T) {
 			<-ctx.Done()
 			return nil, ctx.Err()
 		}
+		if stream != "runtime" {
+			return nil, nil
+		}
 		<-storageStarted
 		close(sampled)
 		return nil, nil

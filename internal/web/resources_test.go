@@ -190,3 +190,88 @@ func TestStorageGrowthForNewDockerObjects(t *testing.T) {
 		}
 	}
 }
+
+func TestResourceOverviewMachineChartsAndDisks(t *testing.T) {
+	srv, st := mcpSettingsServer(t)
+	ctx := context.Background()
+	if err := st.CreateService(ctx, &store.Service{Name: "api", Policy: store.PolicyManual, WatchedImage: "api"}); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC().Add(-30 * time.Second)
+	for i, cpu := range []float64{10, 20, 30} {
+		at := now.Add(time.Duration(i-2) * 2 * time.Minute)
+		if err := st.SaveResourceSnapshot(ctx, "host", store.ResourceSnapshot{
+			At: at,
+			Readings: []store.ResourceReading{{
+				Key:   "host:system",
+				Name:  "Machine",
+				Kind:  "host",
+				State: "available",
+				Values: map[string]float64{
+					"cpu":            cpu,
+					"cpus":           4,
+					"load1":          0.42,
+					"load5":          0.38,
+					"load15":         0.31,
+					"memory":         4 << 30,
+					"memory_total":   16 << 30,
+					"memory_percent": 25.0 + float64(i)*2.5,
+				},
+			}},
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cookies := loginCookies(t, srv)
+	page := getAuthed(t, srv, cookies, "/resources?range=1h")
+	for _, want := range []string{
+		"Machine overview",
+		"Machine CPU",
+		"Machine memory",
+		"4 cores · load 0.42 / 0.38 / 0.31",
+		"Avg <strong>20.0%</strong>",
+		"Peak <strong>30.0%</strong>",
+		"4.0 GiB of 16.0 GiB",
+		"overview-avg-line",
+		"overview-area",
+		"overview-line",
+		"Disk space",
+		"<meter",
+		"Alert thresholds",
+		"range=1h#storage-by-service",
+	} {
+		if !strings.Contains(page, want) {
+			t.Errorf("overview page missing %q", want)
+		}
+	}
+
+	// Update host alert thresholds through the unified Resources alerts form.
+	postAuthed(t, srv, cookies, "/resources/alerts", url.Values{
+		"csrf_token":              {csrfFromBody(page)},
+		"cpu_warning_percent":     {"72"},
+		"cpu_critical_percent":    {"91"},
+		"memory_warning_percent":  {"78"},
+		"memory_critical_percent": {"94"},
+		"sustained_minutes":       {"5"},
+	}.Encode())
+	saved := getAuthed(t, srv, cookies, "/resources?saved=alerts")
+	for _, want := range []string{`Alert thresholds saved.`, `value="72"`, `value="91"`, `value="78"`, `value="94"`, `value="5"`} {
+		if !strings.Contains(saved, want) {
+			t.Errorf("saved alerts page missing %q", want)
+		}
+	}
+
+	start := now.Add(-time.Hour)
+	gapHistory := []store.ResourceSnapshot{
+		{At: start, Readings: []store.ResourceReading{{Key: "host:system", Kind: "host", State: "available", Values: map[string]float64{"cpu": 10}}}},
+		{At: start.Add(time.Minute), Readings: []store.ResourceReading{{Key: "host:system", Kind: "host", State: "available", Values: map[string]float64{"cpu": 20}}}},
+		{At: start.Add(20 * time.Minute), Readings: []store.ResourceReading{{Key: "host:system", Kind: "host", State: "available", Values: map[string]float64{"cpu": 40}}}},
+	}
+	chart := buildOverviewChart(gapHistory, resourceValue{known: true, number: 40}, "host-cpu", "Machine CPU", "", "cpu", "cpu", false, "1h", start, now)
+	if !chart.hasAverage || chart.peak != "40.0%" || chart.maxLabel != "50%" {
+		t.Fatalf("unexpected overview chart summary: %+v", chart)
+	}
+	if strings.Count(chart.linePath, "M") != 2 || strings.Count(chart.areaPath, "Z") != 1 {
+		t.Fatalf("expected 2 line segments and 1 closed area polygon across gap, line=%s area=%s", chart.linePath, chart.areaPath)
+	}
+}

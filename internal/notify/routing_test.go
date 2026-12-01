@@ -74,6 +74,12 @@ func TestParseRouting_OldDownChoiceAlsoControlsDeployFailures(t *testing.T) {
 	if !r.Allowed(ChannelTelegram, KindDeployFailed) {
 		t.Error("old down=true choice must keep deploy failures enabled")
 	}
+	if r.Allowed(ChannelTwilio, KindResourceAlert) {
+		t.Error("old down=false choice must keep resource alerts disabled")
+	}
+	if !r.Allowed(ChannelTelegram, KindResourceAlert) {
+		t.Error("old down=true choice must keep resource alerts enabled")
+	}
 }
 
 func TestParseRouting_DropsUnknownKeys(t *testing.T) {

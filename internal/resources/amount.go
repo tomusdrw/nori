@@ -7,7 +7,7 @@ import (
 
 // FormatAmount renders a resource metric in dashboard and notification units.
 func FormatAmount(key string, n float64) string {
-	if key == "cpu" {
+	if key == "cpu" || key == "memory_percent" || key == "percent" {
 		return fmt.Sprintf("%.1f%%", n)
 	}
 	if key == "pids" {

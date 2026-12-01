@@ -24,6 +24,10 @@ type Collector struct {
 	dk          docker.ResourceClient
 	previous    map[string]docker.RuntimeStats
 	runtimeMu   sync.Mutex
+	hostMu      sync.Mutex
+	prevHost    hostCPUSample
+	hostWarmup  time.Duration
+	readProc    func(string) ([]byte, error)
 	localDaemon bool
 	archiveDir  string
 }
@@ -34,10 +38,20 @@ func NewCollector(st *store.Store, dk docker.Client, dockerHost, dbPath string) 
 		dockerHost = os.Getenv("DOCKER_HOST")
 	}
 	dir, _ := backup.ArchiveDir(dbPath)
-	return &Collector{st: st, dk: client, localDaemon: dockerHost == "" || strings.HasPrefix(dockerHost, "unix://"), archiveDir: dir}
+	return &Collector{
+		st:          st,
+		dk:          client,
+		localDaemon: dockerHost == "" || strings.HasPrefix(dockerHost, "unix://"),
+		archiveDir:  dir,
+		hostWarmup:  250 * time.Millisecond,
+		readProc:    os.ReadFile,
+	}
 }
 
 func (c *Collector) Collect(ctx context.Context, stream string) ([]store.ResourceReading, error) {
+	if stream == "host" {
+		return c.host(ctx)
+	}
 	svcs, err := c.st.ListServices(ctx)
 	if err != nil {
 		return nil, err

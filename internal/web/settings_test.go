@@ -81,7 +81,7 @@ func TestSettings_NotificationMatrixDefaultsToAllEvents(t *testing.T) {
 	// A fresh install routes every event to every configured channel,
 	// matching the historical default behavior.
 	for _, ch := range []string{"twilio", "telegram"} {
-		for _, kind := range []string{"deploy_failed", "down", "recovered", "success"} {
+		for _, kind := range []string{"deploy_failed", "down", "recovered", "success", "resource_alert"} {
 			want := fmt.Sprintf(`name="notify_%s_%s" value="1" checked`, ch, kind)
 			if !strings.Contains(body, want) {
 				t.Fatalf("expected %s/%s checked by default; snippet:\n%s", ch, kind, substring(body, "notify_"+ch+"_"+kind))
