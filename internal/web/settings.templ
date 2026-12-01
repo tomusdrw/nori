@@ -83,6 +83,7 @@ templ settingsContent(botName string, csrf string, errMsg string, saved bool, mc
 							@notifyMatrixRow("Service down or unhealthy", notify.KindDown, routing, channels)
 							@notifyMatrixRow("Service recovered", notify.KindRecovered, routing, channels)
 							@notifyMatrixRow("Deploy succeeded", notify.KindSuccess, routing, channels)
+							@notifyMatrixRow("Resource & disk alerts", notify.KindResourceAlert, routing, channels)
 						</tbody>
 					</table>
 				</div>

@@ -197,7 +197,7 @@ templ backupDiskSettings(disks []backup.DiskUsage, p backup.DiskPolicy, csrf str
 				<div class="disk-usage">
 					<div><code>{ disk.Path }</code><span>{ disk.Status }</span></div>
 					if disk.Total > 0 {
-						<meter aria-label={ "Used space on " + disk.Path } min="0" max={ strconv.FormatInt(disk.Total, 10) } value={ strconv.FormatInt(disk.Total - disk.Available, 10) }></meter>
+						<meter data-status={ disk.Status } aria-label={ "Used space on " + disk.Path } min="0" max={ strconv.FormatInt(disk.Total, 10) } value={ strconv.FormatInt(disk.Total - disk.Available, 10) }></meter>
 					}
 					<small>{ fmt.Sprintf("%.1f GiB of %.1f GiB free", float64(disk.Available)/float64(backup.GiB), float64(disk.Total)/float64(backup.GiB)) }</small>
 				</div>

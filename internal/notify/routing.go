@@ -31,6 +31,8 @@ const (
 	KindRecovered EventKind = "recovered"
 	// KindSuccess is NotifyDeploySuccess.
 	KindSuccess EventKind = "success"
+	// KindResourceAlert covers host CPU/memory, disk space, and service resource threshold alerts.
+	KindResourceAlert EventKind = "resource_alert"
 )
 
 // Channel identifiers used in the stored routing table and the settings form.
@@ -43,7 +45,7 @@ const (
 var Channels = []string{ChannelTwilio, ChannelTelegram}
 
 // Kinds lists the canonical event kinds in settings-UI order.
-var Kinds = []EventKind{KindDeployFailed, KindDown, KindRecovered, KindSuccess}
+var Kinds = []EventKind{KindDeployFailed, KindDown, KindRecovered, KindSuccess, KindResourceAlert}
 
 // Route wraps one channel's notifier and consults Approve before every send,
 // so per-channel event routing is enforced as close to the wire as possible.
@@ -135,6 +137,11 @@ func ParseRouting(raw string) (Routing, error) {
 		if _, ok := entry[KindDeployFailed]; !ok {
 			if down, ok := entry[KindDown]; ok {
 				entry[KindDeployFailed] = down
+			}
+		}
+		if _, ok := entry[KindResourceAlert]; !ok {
+			if down, ok := entry[KindDown]; ok {
+				entry[KindResourceAlert] = down
 			}
 		}
 		clean[ch] = entry

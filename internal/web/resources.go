@@ -3,13 +3,16 @@ package web
 import (
 	"context"
 	"fmt"
+	"log"
 	"net/http"
 	"net/url"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
+	"nori/internal/backup"
 	"nori/internal/resources"
 	"nori/internal/store"
 )
@@ -103,7 +106,7 @@ func resourceFresh(s store.ResourceSnapshot, target time.Time, tolerance time.Du
 }
 
 type resourceSamples struct {
-	runtime, storage, day, week store.ResourceSnapshot
+	host, runtime, storage, day, week store.ResourceSnapshot
 }
 
 func (s *Server) resourceSamples(ctx context.Context, now time.Time) (resourceSamples, error) {
@@ -113,6 +116,7 @@ func (s *Server) resourceSamples(ctx context.Context, now time.Time) (resourceSa
 		at     time.Time
 		dest   *store.ResourceSnapshot
 	}{
+		{"host", now, &samples.host},
 		{"runtime", now, &samples.runtime}, {"storage", now, &samples.storage},
 		{"storage", now.Add(-24 * time.Hour), &samples.day}, {"storage", now.Add(-7 * 24 * time.Hour), &samples.week},
 	} {
@@ -238,6 +242,7 @@ type resourceTable struct {
 	columns               []resourceMetric
 	rows                  []resourceRow
 	sortKey, order        string
+	rangeKey              string
 	sortable              bool
 }
 
@@ -296,7 +301,11 @@ func (t resourceTable) sortURL(key string) string {
 	if key == t.sortKey && t.order == "desc" {
 		order = "asc"
 	}
-	return "?sort=" + key + "&order=" + order + "#" + t.anchor()
+	query := "?sort=" + key + "&order=" + order
+	if t.rangeKey != "" {
+		query += "&range=" + url.QueryEscape(t.rangeKey)
+	}
+	return query + "#" + t.anchor()
 }
 
 func (t resourceTable) sortDirection(key string) string {
@@ -359,13 +368,14 @@ func resourceOwners(ids []int64, services map[int64]string) string {
 }
 
 type resourceView struct {
-	runtime, storage resourceInventory
-	day, week        resourceInventory
-	services         map[int64]string
+	host, runtime, storage resourceInventory
+	day, week              resourceInventory
+	services               map[int64]string
 }
 
 func newResourceView(samples resourceSamples, services []*store.Service, now time.Time) resourceView {
 	view := resourceView{
+		host:    indexResources(samples.host, now, resources.RuntimeFreshness),
 		runtime: indexResources(samples.runtime, now, resources.RuntimeFreshness), storage: indexResources(samples.storage, now, 2*resources.StorageInterval),
 		day:      indexResources(samples.day, now.Add(-24*time.Hour), time.Hour+resources.StorageInterval),
 		week:     indexResources(samples.week, now.Add(-7*24*time.Hour), time.Hour+resources.StorageInterval),
@@ -440,20 +450,147 @@ func (s *Server) loadResourceView(ctx context.Context, now time.Time) (resourceV
 	return newResourceView(samples, services, now), err
 }
 
+type resourceDiskView struct {
+	Path      string
+	Status    string
+	Available int64
+	Total     int64
+}
+
+func (d resourceDiskView) Used() int64 {
+	if d.Total <= 0 || d.Available >= d.Total {
+		return 0
+	}
+	return d.Total - d.Available
+}
+
+func (d resourceDiskView) UsedPercent() float64 {
+	if d.Total <= 0 {
+		return 0
+	}
+	return 100 * float64(d.Used()) / float64(d.Total)
+}
+
+func (d resourceDiskView) PercentLabel() string {
+	if d.Total <= 0 {
+		return "Unavailable"
+	}
+	return fmt.Sprintf("%.1f%%", d.UsedPercent())
+}
+
+func (d resourceDiskView) Summary() string {
+	if d.Total <= 0 {
+		return "Disk space unavailable"
+	}
+	return fmt.Sprintf("%s used · %s free of %s",
+		resources.FormatAmount("bytes", float64(d.Used())),
+		resources.FormatAmount("bytes", float64(d.Available)),
+		resources.FormatAmount("bytes", float64(d.Total)),
+	)
+}
+
+func (s *Server) resourceDisks(ctx context.Context) ([]backup.DiskUsage, bool) {
+	if s.backups != nil && s.backups.manager != nil {
+		disks, err := s.backups.manager.Disks(ctx)
+		if err != nil {
+			log.Printf("resources: measure disks: %v", err)
+			return nil, true
+		}
+		return disks, true
+	}
+	return backup.MeasureDisks([]string{"/"}, backup.DefaultDiskPolicy()), false
+}
+
+func toResourceDiskViews(disks []backup.DiskUsage) []resourceDiskView {
+	out := make([]resourceDiskView, 0, len(disks))
+	for _, d := range disks {
+		out = append(out, resourceDiskView{
+			Path:      d.Path,
+			Status:    d.Status,
+			Available: d.Available,
+			Total:     d.Total,
+		})
+	}
+	return out
+}
+
 type resourcesOverview struct {
 	view                                     resourceView
+	period                                   resourceRange
+	hostSpec                                 string
+	charts                                   []overviewChart
+	disks                                    []resourceDiskView
+	hostPolicy                               resources.HostAlertPolicy
+	diskPolicy                               backup.DiskPolicy
+	hasBackups                               bool
+	alertsSaved                              bool
+	sortParam, orderParam                    string
 	services, sources, runtime, unattributed resourceTable
 }
 
+func (o resourcesOverview) rangeURL(rangeKey string) string {
+	q := url.Values{}
+	q.Set("range", rangeKey)
+	if o.sortParam != "" {
+		q.Set("sort", o.sortParam)
+	}
+	if o.orderParam != "" {
+		q.Set("order", o.orderParam)
+	}
+	return "?" + q.Encode()
+}
+
 func (s *Server) handleResources(w http.ResponseWriter, r *http.Request) {
-	view, err := s.loadResourceView(r.Context(), time.Now())
+	ctx := r.Context()
+	now := time.Now()
+	rangeKey, window := resourceWindow(r.URL.Query().Get("range"))
+	start := now.Add(-window)
+
+	view, err := s.loadResourceView(ctx, now)
 	if err != nil {
 		http.Error(w, "Could not load resource inventory", http.StatusInternalServerError)
 		return
 	}
-	data := resourcesOverview{view: view, sources: view.sourceTable(-1, false),
-		services: resourceTable{title: "Storage by service", first: "Service", columns: storageMetrics},
-		runtime:  resourceTable{title: "Runtime by service", first: "Service", columns: runtimeMetrics},
+	hostHistory, err := s.store.ResourceChartHistory(ctx, "host", start, now, overviewChartBuckets(rangeKey), 0)
+	if err != nil {
+		http.Error(w, "Could not load machine resource history", http.StatusInternalServerError)
+		return
+	}
+	hostPolicy, err := resources.LoadHostAlertPolicy(ctx, s.store)
+	if err != nil {
+		http.Error(w, "Could not load machine alert settings", http.StatusInternalServerError)
+		return
+	}
+	disks, hasBackups := s.resourceDisks(ctx)
+	diskPolicy := backup.DefaultDiskPolicy()
+	if hasBackups {
+		if p, err := s.backups.manager.DiskPolicy(ctx); err == nil {
+			diskPolicy = p
+		}
+	}
+
+	sortParam := r.URL.Query().Get("sort")
+	orderParam := r.URL.Query().Get("order")
+	rangeParam := ""
+	if r.URL.Query().Get("range") != "" {
+		rangeParam = rangeKey
+	}
+
+	data := resourcesOverview{
+		view:        view,
+		period:      resourceRange{key: rangeKey, startLabel: start.UTC().Format("02 Jan 15:04 MST"), endLabel: now.UTC().Format("02 Jan 15:04 MST")},
+		hostSpec:    hostSpecSummary(view.host),
+		charts:      buildOverviewCharts(hostHistory, view.host, hostPolicy, rangeKey, start, now),
+		disks:       toResourceDiskViews(disks),
+		hostPolicy:  hostPolicy,
+		diskPolicy:  diskPolicy,
+		hasBackups:  hasBackups,
+		alertsSaved: r.URL.Query().Get("saved") == "alerts",
+		sortParam:   sortParam,
+		orderParam:  orderParam,
+		sources:     view.sourceTable(-1, false),
+		services:    resourceTable{title: "Storage by service", first: "Service", columns: storageMetrics},
+		runtime:     resourceTable{title: "Runtime by service", first: "Service", columns: runtimeMetrics},
 	}
 	for id, name := range view.services {
 		data.services.rows = append(data.services.rows, resourceRow{name: name, url: serviceResourcesURL(name), values: view.storageFor(id)})
@@ -466,10 +603,82 @@ func (s *Server) handleResources(w http.ResponseWriter, r *http.Request) {
 		data.runtime.rows = append(data.runtime.rows, resourceRow{name: "Unattributed", values: view.runtimeFor(0)})
 		data.unattributed = view.containers(0)
 		data.unattributed.title = "Unattributed containers"
-		data.unattributed.rank(r.URL.Query().Get("sort"), r.URL.Query().Get("order"))
+		data.unattributed.rangeKey = rangeParam
+		data.unattributed.rank(sortParam, orderParam)
 	}
 	for _, table := range []*resourceTable{&data.services, &data.sources, &data.runtime} {
-		table.rank(r.URL.Query().Get("sort"), r.URL.Query().Get("order"))
+		table.rangeKey = rangeParam
+		table.rank(sortParam, orderParam)
 	}
-	_ = resourcesPage(data, s.csrf(r)).Render(r.Context(), w)
+	_ = resourcesPage(data, s.csrf(r)).Render(ctx, w)
+}
+
+func (s *Server) handleResourceAlerts(w http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
+	if err := r.ParseForm(); err != nil {
+		http.Error(w, "Invalid alert settings form", http.StatusBadRequest)
+		return
+	}
+	parsePct := func(name string) (float64, error) {
+		raw := strings.TrimSpace(r.PostForm.Get(name))
+		if raw == "" {
+			return 0, nil
+		}
+		return strconv.ParseFloat(raw, 64)
+	}
+	cpuWarn, err1 := parsePct("cpu_warning_percent")
+	cpuCrit, err2 := parsePct("cpu_critical_percent")
+	memWarn, err3 := parsePct("memory_warning_percent")
+	memCrit, err4 := parsePct("memory_critical_percent")
+	sustained, err5 := strconv.Atoi(strings.TrimSpace(r.PostForm.Get("sustained_minutes")))
+	if err1 != nil || err2 != nil || err3 != nil || err4 != nil || err5 != nil {
+		http.Error(w, "Enter valid numeric thresholds for CPU, memory, and sustained duration.", http.StatusBadRequest)
+		return
+	}
+	hostPolicy := resources.HostAlertPolicy{
+		CPUWarningPercent:     cpuWarn,
+		CPUCriticalPercent:    cpuCrit,
+		MemoryWarningPercent:  memWarn,
+		MemoryCriticalPercent: memCrit,
+		SustainedMinutes:      sustained,
+	}
+	if err := resources.ValidateHostAlertPolicy(hostPolicy); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+
+	if s.backups != nil && s.backups.manager != nil {
+		num := func(name string) (int64, error) {
+			return strconv.ParseInt(strings.TrimSpace(r.PostForm.Get(name)), 10, 64)
+		}
+		wp, e1 := num("disk_warning_percent")
+		wb, e2 := num("disk_warning_gib")
+		cp, e3 := num("disk_critical_percent")
+		cb, e4 := num("disk_critical_gib")
+		if e1 != nil || e2 != nil || e3 != nil || e4 != nil {
+			http.Error(w, "Enter valid integer thresholds for disk space.", http.StatusBadRequest)
+			return
+		}
+		diskPolicy := backup.DiskPolicy{
+			WarningPercent:  wp,
+			WarningBytes:    wb * backup.GiB,
+			CriticalPercent: cp,
+			CriticalBytes:   cb * backup.GiB,
+		}
+		for _, line := range strings.Split(r.PostForm.Get("disk_paths"), "\n") {
+			if path := strings.TrimSpace(line); path != "" {
+				diskPolicy.Paths = append(diskPolicy.Paths, path)
+			}
+		}
+		if err := s.backups.manager.SaveDiskPolicy(r.Context(), diskPolicy); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+	}
+
+	if err := resources.SaveHostAlertPolicy(r.Context(), s.store, hostPolicy); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	http.Redirect(w, r, "/resources?saved=alerts#alerts", http.StatusSeeOther)
 }

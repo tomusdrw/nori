@@ -33,6 +33,27 @@ func defaultDiskPolicy() DiskPolicy {
 	return DiskPolicy{WarningPercent: 15, WarningBytes: 5 * GiB, CriticalPercent: 5, CriticalBytes: GiB}
 }
 
+// DefaultDiskPolicy returns the default disk free-space alert thresholds.
+func DefaultDiskPolicy() DiskPolicy {
+	return defaultDiskPolicy()
+}
+
+// MeasureDisks returns filesystem usage for each path, deduplicated by underlying device.
+func MeasureDisks(paths []string, p DiskPolicy) []DiskUsage {
+	seen := make(map[string]bool)
+	var results []DiskUsage
+	for _, path := range paths {
+		u, device, err := diskUsage(path, p)
+		if err != nil || !seen[device] {
+			results = append(results, u)
+		}
+		if err == nil {
+			seen[device] = true
+		}
+	}
+	return results
+}
+
 type DiskUsage struct {
 	Path      string
 	Available int64
@@ -104,16 +125,7 @@ func (m *Manager) Disks(ctx context.Context) ([]DiskUsage, error) {
 		return nil, err
 	}
 	paths := append([]string{m.dir, m.dataDir}, p.Paths...)
-	seen := make(map[string]bool)
-	var results []DiskUsage
-	for _, path := range paths {
-		u, device, err := diskUsage(path, p)
-		if err != nil || !seen[device] {
-			results = append(results, u)
-		}
-		seen[device] = true
-	}
-	return results, nil
+	return MeasureDisks(paths, p), nil
 }
 
 func (m *Manager) diskGuard(ctx context.Context) (func() error, error) {

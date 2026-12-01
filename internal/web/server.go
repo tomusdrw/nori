@@ -88,6 +88,7 @@ func NewServer(st *store.Store, dk docker.Client, ex *executor.Executor, pl *pol
 		r.Post("/service-groups/{id}/move", s.handleServiceGroupMove)
 		r.Post("/service-groups/{id}/fold", s.handleServiceGroupFold)
 		r.Get("/resources", s.handleResources)
+		r.Post("/resources/alerts", s.handleResourceAlerts)
 		r.Get("/services/{name}/resources", s.handleServiceResources)
 		r.Post("/services/{name}/resources", s.handleResourceLimits)
 		r.Get("/terminal", s.handleTerminal)

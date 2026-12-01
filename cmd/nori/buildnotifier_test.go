@@ -160,3 +160,43 @@ func TestBuildNotifier_TelegramUsesCurrentPublicURL(t *testing.T) {
 		t.Fatalf("message missing updated public URL %q: %q", want, message)
 	}
 }
+
+func TestAdminNotifierRespectsResourceAlertRouting(t *testing.T) {
+	st := testStore(t)
+	ctx := context.Background()
+	if err := st.SetSetting(ctx, store.SettingBotName, "Prod EU"); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SetMCPConfig(ctx, false, "https://nori.example", false); err != nil {
+		t.Fatal(err)
+	}
+
+	var twilioMsgs, telegramMsgs []string
+	send := newAdminNotifier(st, []adminChannel{
+		{name: notify.ChannelTwilio, send: func(_ context.Context, text string) error { twilioMsgs = append(twilioMsgs, text); return nil }},
+		{name: notify.ChannelTelegram, send: func(_ context.Context, text string) error { telegramMsgs = append(telegramMsgs, text); return nil }},
+	})
+
+	// Default routing sends to both channels with bot name and public URL.
+	if err := send(ctx, "Nori host CPU warning: 88.0%", "/resources"); err != nil {
+		t.Fatal(err)
+	}
+	if len(twilioMsgs) != 1 || len(telegramMsgs) != 1 {
+		t.Fatalf("default routing counts: twilio=%d telegram=%d", len(twilioMsgs), len(telegramMsgs))
+	}
+	if !strings.Contains(twilioMsgs[0], "[Prod EU]") || !strings.Contains(twilioMsgs[0], "https://nori.example/resources") {
+		t.Fatalf("unexpected twilio message: %q", twilioMsgs[0])
+	}
+
+	// Disabling resource_alert on Telegram keeps Twilio SMS active.
+	if err := st.SetSetting(ctx, store.SettingNotifyRouting,
+		`{"twilio":{"deploy_failed":true,"down":true,"recovered":true,"success":false,"resource_alert":true},"telegram":{"deploy_failed":true,"down":true,"recovered":true,"success":true,"resource_alert":false}}`); err != nil {
+		t.Fatal(err)
+	}
+	if err := send(ctx, "Nori host memory warning: 86.0%", "/resources"); err != nil {
+		t.Fatal(err)
+	}
+	if len(twilioMsgs) != 2 || len(telegramMsgs) != 1 {
+		t.Fatalf("routed counts: twilio=%d telegram=%d, want 2 and 1", len(twilioMsgs), len(telegramMsgs))
+	}
+}

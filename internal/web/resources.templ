@@ -2,17 +2,23 @@ package web
 
 import "strconv"
 import "strings"
+import "nori/internal/backup"
 import "nori/internal/store"
 
 templ resourcesPage(data resourcesOverview, csrf string) {
-	@Layout("Resources", "Resources", csrf, resourcesContent(data))
+	@Layout("Resources", "Resources", csrf, resourcesContent(data, csrf))
 }
 
-templ resourcesContent(data resourcesOverview) {
+templ resourcesContent(data resourcesOverview, csrf string) {
 	<script src="/static/resource-tabs.js" type="module"></script>
+	<script src="/static/resource-charts.js" type="module"></script>
 	<section class="page-heading">
-		<div><h1>Resources</h1><p class="page-subtitle resource-times"><span>Runtime · { data.view.runtime.timestamp() }</span><span>Storage · { data.view.storage.timestamp() }</span></p></div>
+		<div><h1>Resources</h1><p class="page-subtitle resource-times"><span>Machine · { data.view.host.timestamp() }</span><span>Runtime · { data.view.runtime.timestamp() }</span><span>Storage · { data.view.storage.timestamp() }</span></p></div>
 	</section>
+	@machineOverview(data)
+	if len(data.disks) > 0 {
+		@resourceDiskSpace(data.disks, data.hasBackups)
+	}
 	@storageSummary(data.view.storageFor(-1))
 	<nav class="service-nav resource-tabs" aria-label="Resource categories">
 		for _, table := range []resourceTable{data.services, data.sources, data.runtime, data.unattributed} {
@@ -27,6 +33,202 @@ templ resourcesContent(data resourcesOverview) {
 	if len(data.unattributed.rows) > 0 {
 		@resourceRankings(data.unattributed, "", "")
 	}
+	@resourceAlertSettings(data, csrf)
+}
+
+templ machineOverview(data resourcesOverview) {
+	<section class="panel detail-panel resource-panel resource-overview-panel" aria-label="Machine overview">
+		<div class="panel-heading">
+			<div>
+				<div class="help-heading">
+					<h2>Machine overview</h2>
+					@sectionHelp("help-machine-overview", "How are machine metrics measured?", "Machine CPU averages all cores across the host over each sampling interval. The dashed line marks the period average. Machine memory shows host RAM in use. Choose a time range to inspect short-term spikes or longer trends.")
+				</div>
+				<p>
+					{ data.period.startLabel } – { data.period.endLabel }
+					if data.hostSpec != "" {
+						<span> · { data.hostSpec }</span>
+					}
+				</p>
+			</div>
+			<nav aria-label="Overview range" class="resource-ranges">
+				for _, key := range []string{"1h", "24h", "7d", "30d"} {
+					if data.period.key == key {
+						<a class="log-tab active" aria-current="true" href={ templ.SafeURL(data.rangeURL(key)) }>{ key }</a>
+					} else {
+						<a class="log-tab" href={ templ.SafeURL(data.rangeURL(key)) }>{ key }</a>
+					}
+				}
+			</nav>
+		</div>
+		<div class="overview-charts">
+			for _, chart := range data.charts {
+				<figure class={ "overview-chart overview-chart-" + chart.accent }>
+					<figcaption class="overview-chart-header">
+						<div class="overview-chart-title">
+							<div class="overview-chart-title-row">
+								<strong>{ chart.label }</strong>
+								if chart.status != "" {
+									<span class="disk-status" data-status={ chart.status }>{ chart.status }</span>
+								}
+							</div>
+							<span>{ chart.subtitle }</span>
+						</div>
+						<div class="overview-chart-kpi">{ chart.current }</div>
+					</figcaption>
+					if chart.linePath != "" {
+						<div class="overview-chart-stats">
+							if chart.hasAverage {
+								<span class="overview-stat-avg">Avg <strong>{ chart.average }</strong></span>
+							}
+							<span>Peak <strong>{ chart.peak }</strong></span>
+						</div>
+						<div class="overview-chart-body">
+							<div class="overview-y-axis" aria-hidden="true">
+								<span>{ chart.maxLabel }</span>
+								<span>{ chart.midLabel }</span>
+								<span>0%</span>
+							</div>
+							<div class="overview-chart-stage">
+								<div class="overview-chart-plot" data-points={ chart.pointsJSON }>
+									<svg class="overview-plot" viewBox="0 0 1000 100" preserveAspectRatio="none" role="img" aria-label={ chart.label + " history, average " + chart.average + ", peak " + chart.peak }>
+										<defs>
+											<linearGradient id={ "grad-" + chart.id } x1="0" y1="0" x2="0" y2="1">
+												<stop offset="0%" class="overview-grad-top"></stop>
+												<stop offset="100%" class="overview-grad-bottom"></stop>
+											</linearGradient>
+										</defs>
+										<line class="overview-grid" x1="0" x2="1000" y1="4" y2="4"></line>
+										<line class="overview-grid" x1="0" x2="1000" y1="51" y2="51"></line>
+										<line class="overview-grid" x1="0" x2="1000" y1="98" y2="98"></line>
+										if chart.areaPath != "" {
+											<path class="overview-area" d={ chart.areaPath } fill={ "url(#grad-" + chart.id + ")" }></path>
+										}
+										if chart.hasAverage {
+											<line class="overview-avg-line" x1="0" x2="1000" y1={ chart.avgY } y2={ chart.avgY }><title>{ "Average " + chart.average }</title></line>
+										}
+										<path class="overview-line" d={ chart.linePath }></path>
+									</svg>
+									<div class="overview-hover-line" hidden></div>
+									<div class="overview-hover-dot" hidden></div>
+									<div class="overview-tooltip" hidden></div>
+								</div>
+								<div class="overview-x-axis" aria-hidden="true">
+									<span>{ chart.startTick }</span>
+									<span>{ chart.midTick }</span>
+									<span>{ chart.endTick }</span>
+								</div>
+							</div>
+						</div>
+					} else {
+						<p class="overview-no-history">No numeric measurements in this period</p>
+					}
+				</figure>
+			}
+		</div>
+	</section>
+}
+
+templ resourceDiskSpace(disks []resourceDiskView, hasBackups bool) {
+	<section class="panel detail-panel resource-panel disk-space-panel" aria-label="Disk space">
+		<div class="panel-heading">
+			<div class="help-heading">
+				<h2>Disk space</h2>
+				@sectionHelp("help-resource-disks", "Which filesystems are monitored?", "Nori checks the filesystems hosting its data and backups, along with any additional paths configured below. Thresholds control when a disk changes from healthy to warning or critical and triggers an alert.")
+			</div>
+			<a class="panel-link" href="#alerts">alert thresholds →</a>
+		</div>
+		<div class="resource-disks">
+			for _, disk := range disks {
+				<div class="disk-usage resource-disk-item">
+					<div class="disk-usage-head">
+						<code>{ disk.Path }</code>
+						<span class="disk-status" data-status={ disk.Status }>{ disk.Status }</span>
+					</div>
+					if disk.Total > 0 {
+						<meter data-status={ disk.Status } aria-label={ "Used space on " + disk.Path } min="0" max={ strconv.FormatInt(disk.Total, 10) } value={ strconv.FormatInt(disk.Used(), 10) }></meter>
+					}
+					<div class="disk-usage-meta">
+						<small>{ disk.Summary() }</small>
+						<strong>{ disk.PercentLabel() }</strong>
+					</div>
+				</div>
+			}
+		</div>
+	</section>
+}
+
+templ resourceAlertSettings(data resourcesOverview, csrf string) {
+	<section class="panel detail-panel resource-panel" id="alerts">
+		<div class="panel-heading">
+			<div>
+				<div class="help-heading">
+					<h2>Alert thresholds</h2>
+					@sectionHelp("help-resource-alerts", "How do machine and disk alerts work?", "Alerts fire when CPU or memory stays above its threshold for the configured sustained duration, or when disk free space drops below either the percentage or GiB reserve. Choose which channels (Twilio SMS, Telegram) receive Resource & disk alerts in Settings.")
+				</div>
+				<p>Sent via channels enabled for <strong>Resource &amp; disk alerts</strong> in <a class="resource-inline-link" href="/settings">Settings</a>. Set a percentage to 0 to disable it.</p>
+			</div>
+		</div>
+		if data.alertsSaved {
+			<p class="resource-saved" role="status">Alert thresholds saved.</p>
+		}
+		<form method="post" action="/resources/alerts">
+			<input type="hidden" name="csrf_token" value={ csrf }/>
+			<div class="form-grid">
+				<div class="field">
+					<label for="host-cpu-warn">CPU warning (%)</label>
+					<input id="host-cpu-warn" name="cpu_warning_percent" type="number" min="0" max="100" step="any" required value={ strconv.FormatFloat(data.hostPolicy.CPUWarningPercent, 'g', -1, 64) }/>
+				</div>
+				<div class="field">
+					<label for="host-cpu-crit">CPU critical (%)</label>
+					<input id="host-cpu-crit" name="cpu_critical_percent" type="number" min="0" max="100" step="any" required value={ strconv.FormatFloat(data.hostPolicy.CPUCriticalPercent, 'g', -1, 64) }/>
+				</div>
+				<div class="field">
+					<label for="host-mem-warn">Memory warning (%)</label>
+					<input id="host-mem-warn" name="memory_warning_percent" type="number" min="0" max="100" step="any" required value={ strconv.FormatFloat(data.hostPolicy.MemoryWarningPercent, 'g', -1, 64) }/>
+				</div>
+				<div class="field">
+					<label for="host-mem-crit">Memory critical (%)</label>
+					<input id="host-mem-crit" name="memory_critical_percent" type="number" min="0" max="100" step="any" required value={ strconv.FormatFloat(data.hostPolicy.MemoryCriticalPercent, 'g', -1, 64) }/>
+				</div>
+				<div class="field field-wide">
+					<label for="host-sustained">Sustained duration (minutes)</label>
+					<input id="host-sustained" name="sustained_minutes" type="number" min="1" max="60" required value={ strconv.Itoa(data.hostPolicy.SustainedMinutes) }/>
+					<span class="field-help">Consecutive 1-minute samples above the CPU or memory threshold required before sending an alert.</span>
+				</div>
+			</div>
+			if data.hasBackups {
+				<div class="resource-alert-divider">
+					<h3>Disk space thresholds</h3>
+					<p class="field-help">Shared with <a class="resource-inline-link" href="/backups#disk-space">Backups</a>. Falling below either the percentage or GiB free-space reserve triggers an alert.</p>
+				</div>
+				<div class="form-grid">
+					<div class="field">
+						<label for="res-disk-wp">Disk warning free (%)</label>
+						<input id="res-disk-wp" name="disk_warning_percent" type="number" min="0" max="95" required value={ strconv.FormatInt(data.diskPolicy.WarningPercent, 10) }/>
+					</div>
+					<div class="field">
+						<label for="res-disk-wb">Disk warning free (GiB)</label>
+						<input id="res-disk-wb" name="disk_warning_gib" type="number" min="0" required value={ strconv.FormatInt(data.diskPolicy.WarningBytes/backup.GiB, 10) }/>
+					</div>
+					<div class="field">
+						<label for="res-disk-cp">Disk critical free (%)</label>
+						<input id="res-disk-cp" name="disk_critical_percent" type="number" min="0" max="95" required value={ strconv.FormatInt(data.diskPolicy.CriticalPercent, 10) }/>
+					</div>
+					<div class="field">
+						<label for="res-disk-cb">Disk critical free (GiB)</label>
+						<input id="res-disk-cb" name="disk_critical_gib" type="number" min="0" required value={ strconv.FormatInt(data.diskPolicy.CriticalBytes/backup.GiB, 10) }/>
+					</div>
+					<div class="field field-wide">
+						<label for="res-disk-paths">Additional disk paths to monitor</label>
+						<textarea id="res-disk-paths" name="disk_paths" rows="2">{ strings.Join(data.diskPolicy.Paths, "\n") }</textarea>
+						<span class="field-help">One absolute path per line, visible from Nori.</span>
+					</div>
+				</div>
+			}
+			<div class="resource-save"><button type="submit" class="button button-primary">Save alert thresholds</button></div>
+		</form>
+	</section>
 }
 
 templ storageSummary(values map[string]resourceValue) {

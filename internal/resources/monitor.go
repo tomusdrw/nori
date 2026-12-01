@@ -23,9 +23,11 @@ type collector interface {
 }
 
 type Monitor struct {
-	store  *store.Store
-	source collector
-	notify func(ctx context.Context, message, path string) error
+	store       *store.Store
+	source      collector
+	notify      func(ctx context.Context, message, path string) error
+	hostAlertMu sync.Mutex
+	hostStreak  map[string]hostMetricStreak
 }
 
 func NewMonitor(st *store.Store, src collector, notify func(context.Context, string, string) error) *Monitor {
@@ -34,7 +36,7 @@ func NewMonitor(st *store.Store, src collector, notify func(context.Context, str
 
 func (m *Monitor) Run(ctx context.Context) {
 	var workers sync.WaitGroup
-	for stream, interval := range map[string]time.Duration{"runtime": RuntimeInterval, "storage": StorageInterval} {
+	for stream, interval := range map[string]time.Duration{"runtime": RuntimeInterval, "storage": StorageInterval, "host": RuntimeInterval} {
 		workers.Add(1)
 		go func() {
 			defer workers.Done()
@@ -75,5 +77,11 @@ func (m *Monitor) sample(ctx context.Context, stream string, interval time.Durat
 	if stream == "storage" {
 		return m.checkAlerts(alertCtx, snap)
 	}
-	return m.checkRuntimeAlerts(alertCtx, snap)
+	if stream == "runtime" {
+		return m.checkRuntimeAlerts(alertCtx, snap)
+	}
+	if stream == "host" {
+		return m.checkHostAlerts(alertCtx, snap)
+	}
+	return nil
 }

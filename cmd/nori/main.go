@@ -239,17 +239,36 @@ func buildNotifier(cfg config.Config, st *store.Store) notify.Notifier {
 	return &notify.LogFailures{Inner: &notify.Multi{Notifiers: notifiers}}
 }
 
+type adminChannel struct {
+	name string
+	send func(context.Context, string) error
+}
+
 func adminNotifier(cfg config.Config, st *store.Store) func(context.Context, string, string) error {
-	var channels []func(context.Context, string) error
+	var channels []adminChannel
 	if cfg.Telegram.Enabled() {
-		channels = append(channels, notify.NewTelegram(cfg.Telegram.BotToken, cfg.Telegram.ChatID).SendAdmin)
+		channels = append(channels, adminChannel{
+			name: notify.ChannelTelegram,
+			send: notify.NewTelegram(cfg.Telegram.BotToken, cfg.Telegram.ChatID).SendAdmin,
+		})
 	}
 	if cfg.Twilio.Enabled() {
-		channels = append(channels, notify.NewTwilio(cfg.Twilio.AccountSID, cfg.Twilio.AuthToken, cfg.Twilio.From, cfg.Twilio.To).SendAdmin)
+		channels = append(channels, adminChannel{
+			name: notify.ChannelTwilio,
+			send: notify.NewTwilio(cfg.Twilio.AccountSID, cfg.Twilio.AuthToken, cfg.Twilio.From, cfg.Twilio.To).SendAdmin,
+		})
 	}
+	return newAdminNotifier(st, channels)
+}
+
+func newAdminNotifier(st *store.Store, channels []adminChannel) func(context.Context, string, string) error {
 	return func(ctx context.Context, msg, path string) error {
 		if len(channels) == 0 {
 			return nil
+		}
+		routing := notify.EffectiveRouting(st.NotifyRoutingRaw(ctx), st.NotifyMode(ctx))
+		if botName := st.BotName(ctx); botName != "" && botName != "Nori" {
+			msg = "[" + botName + "] " + msg
 		}
 		settings, err := st.GetMCPConfig(ctx)
 		if err == nil && settings.PublicURL != "" {
@@ -258,8 +277,11 @@ func adminNotifier(cfg config.Config, st *store.Store) func(context.Context, str
 			msg += "\nDashboard: " + path
 		}
 		var deliveryErr error
-		for _, send := range channels {
-			deliveryErr = errors.Join(deliveryErr, send(ctx, msg))
+		for _, ch := range channels {
+			if !routing.Allowed(ch.name, notify.KindResourceAlert) {
+				continue
+			}
+			deliveryErr = errors.Join(deliveryErr, ch.send(ctx, msg))
 		}
 		return deliveryErr
 	}

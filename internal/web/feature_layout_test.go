@@ -15,6 +15,7 @@ import (
 
 	"github.com/a-h/templ"
 	"nori/internal/backup"
+	"nori/internal/resources"
 	"nori/internal/store"
 )
 
@@ -26,14 +27,47 @@ func layoutBackups() templ.Component {
 }
 
 func layoutResources() templ.Component {
-	data := resourcesOverview{
-		services: resourceTable{title: "Storage by service", first: "Service", columns: storageMetrics},
-		sources:  resourceTable{title: "Storage sources", first: "Source", context: "Type · Ownership", columns: storageMetrics},
-		runtime:  resourceTable{title: "Runtime by service", first: "Service", columns: runtimeMetrics},
-	}
 	at := time.Date(2026, 11, 19, 9, 45, 0, 0, time.UTC)
+	start := at.Add(-24 * time.Hour)
+	var hostHistory []store.ResourceSnapshot
+	cpuPattern := []float64{14, 15, 13, 12, 11, 12, 14, 18, 26, 31, 28, 22, 19, 21, 24, 29, 34, 30, 25, 22, 18, 16, 19, 23, 21}
+	memPattern := []float64{43, 43, 44, 44, 45, 45, 46, 47, 49, 51, 52, 50, 49, 48, 49, 51, 54, 53, 51, 49, 47, 46, 45, 45, 44}
+	const steps = 96
+	for i := 0; i <= steps; i++ {
+		idx := i * (len(cpuPattern) - 1) / steps
+		next := min(idx+1, len(cpuPattern)-1)
+		frac := float64(i*(len(cpuPattern)-1)%steps) / float64(steps)
+		cpu := cpuPattern[idx]*(1-frac) + cpuPattern[next]*frac
+		mem := memPattern[idx]*(1-frac) + memPattern[next]*frac
+		hostHistory = append(hostHistory, store.ResourceSnapshot{
+			At: start.Add(time.Duration(i) * 15 * time.Minute),
+			Readings: []store.ResourceReading{{
+				Key: "host:system", Name: "Machine", Kind: "host", State: "available",
+				Values: map[string]float64{
+					"cpu": cpu, "cpus": 8, "load1": 0.64, "load5": 0.58, "load15": 0.51,
+					"memory": mem / 100 * float64(16*backup.GiB), "memory_total": float64(16 * backup.GiB), "memory_percent": mem,
+				},
+			}},
+		})
+	}
+	data := resourcesOverview{
+		period: resourceRange{key: "24h", startLabel: start.UTC().Format("02 Jan 15:04 MST"), endLabel: at.UTC().Format("02 Jan 15:04 MST")},
+		disks: toResourceDiskViews([]backup.DiskUsage{
+			{Path: "/data/backups", Status: "healthy", Available: 328 * backup.GiB, Total: 462 * backup.GiB},
+			{Path: "/var/lib/docker", Status: "warning", Available: 12 * backup.GiB, Total: 100 * backup.GiB},
+		}),
+		hostPolicy: resources.DefaultHostAlertPolicy(),
+		diskPolicy: backup.DefaultDiskPolicy(),
+		hasBackups: true,
+		services:   resourceTable{title: "Storage by service", first: "Service", columns: storageMetrics},
+		sources:    resourceTable{title: "Storage sources", first: "Source", context: "Type · Ownership", columns: storageMetrics},
+		runtime:    resourceTable{title: "Runtime by service", first: "Service", columns: runtimeMetrics},
+	}
+	data.view.host = indexResources(hostHistory[len(hostHistory)-1], at, time.Hour)
 	data.view.storage.at = at
 	data.view.runtime.at = at
+	data.hostSpec = hostSpecSummary(data.view.host)
+	data.charts = buildOverviewCharts(hostHistory, data.view.host, data.hostPolicy, "24h", start, at)
 	for i, name := range []string{"website-creator-runner-2", "analytics-worker", "api", "web-staging"} {
 		row := resourceRow{name: name, url: serviceResourcesURL(name), values: map[string]resourceValue{}}
 		for key, value := range map[string]float64{"cpu": 2.8, "bytes": 3.7 * float64(backup.GiB), "memory": 429 << 20, "rx": 7680, "tx": 512, "read": 0, "write": 2048, "pids": 16} {
@@ -125,6 +159,17 @@ func TestFeatureLayouts(t *testing.T) {
 			checkLayout(rect(s3).top - rect(disk).bottom >= 12 || rect(s3).left - rect(disk).right >= 12, 'panel gap');
 		`},
 		{"resources", "Resources", layoutResources(), `
+			const charts = [...document.querySelectorAll('.overview-chart')];
+			checkLayout(charts.length === 2, 'machine overview charts');
+			for (const chart of charts) {
+				const svg = chart.querySelector('.overview-plot');
+				checkLayout(svg && rect(svg).width > 0 && rect(svg).height >= 100 && rect(chart).right <= document.documentElement.clientWidth + 1, 'overview chart visible');
+			}
+			const meters = [...document.querySelectorAll('.resource-disk-item meter')];
+			checkLayout(meters.length === 2, 'disk usage progress bars');
+			for (const meter of meters) {
+				checkLayout(rect(meter).width > 0 && rect(meter).height > 0 && rect(meter).right <= document.documentElement.clientWidth + 1, 'disk meter visible');
+			}
 			const tabs = [...document.querySelectorAll('[role=tab]')];
 			checkLayout(tabs.length === 3, 'resource categories are tabs');
 			if (tabs.length === 3) {

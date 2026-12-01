@@ -294,11 +294,19 @@ monitored directories. Empty values clear those collections. The
 PostgreSQL. These thresholds generate alerts. Docker resource constraints
 are part of the deployment configuration.
 
-`get_instance_resources` returns instance totals, usage by service, storage
-sources, and unattributed usage. `get_service_resource_history` returns
-historical samples and deployment markers for one service. Select `1h`,
-`24h`, `7d`, or `30d`. Each stream has up to 48 actual observations. For
-live diagnostics, poll `get_container_logs` or `get_deployment` with
+`get_instance_resources` returns host CPU and memory metrics, host alert status
+and thresholds, monitored disk usage, instance totals, usage by service, storage
+sources, and unattributed usage. `get_host_resource_alerts` (`nori:read`) reads
+host CPU and memory warning/critical thresholds and sustained duration (plus
+disk alert thresholds when backups are available). `update_host_resource_alerts`
+(`nori:write`) partially updates host CPU/memory thresholds and sustained
+duration using the same validation as the dashboard; set a percentage to 0 to
+disable it. `get_instance_resource_history` returns up to 48 historical host
+machine CPU and memory observations along with period average and peak summaries
+for `1h`, `24h` (default), `7d`, or `30d`. `get_service_resource_history`
+returns historical samples and deployment markers for one service. Select `1h`,
+`24h`, `7d`, or `30d`. Each stream has up to 48 actual observations. For live
+diagnostics, poll `get_container_logs` or `get_deployment` with
 `include_logs: true`, as the dashboard does with its own endpoints.
 
 `list_service_config_revisions` requires `nori:read`, `service_id`, and
