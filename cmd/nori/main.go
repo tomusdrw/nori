@@ -21,6 +21,7 @@ import (
 	monitorpkg "nori/internal/monitor"
 	"nori/internal/notify"
 	"nori/internal/poller"
+	"nori/internal/publish"
 	"nori/internal/registry"
 	"nori/internal/resources"
 	"nori/internal/scheduler"
@@ -59,6 +60,9 @@ func main() {
 		log.Fatalf("store: %v", err)
 	}
 	defer st.Close()
+	if cfg.Publish.Enabled() {
+		st.SetPublishPool(cfg.Publish.RangeStart, cfg.Publish.RangeEnd)
+	}
 
 	if len(os.Args) > 1 && os.Args[1] == "seed-demo" {
 		if err := seedDemo(context.Background(), st); err != nil {
@@ -95,6 +99,15 @@ func main() {
 	a, err := auth.New(cfg.AdminPasswordHash, cfg.SessionKey)
 	if err != nil {
 		log.Fatalf("auth: %v", err)
+	}
+
+	selfContainer := os.Getenv("NORI_SELF_CONTAINER")
+	pubMgr := publish.NewManager(cfg.Publish, st, dk, a, selfContainer)
+	if err := pubMgr.Bootstrap(context.Background()); err != nil {
+		log.Printf("publish: bootstrap: %v", err)
+	}
+	if err := pubMgr.Reconcile(context.Background()); err != nil {
+		log.Printf("publish: reconcile: %v", err)
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -170,6 +183,7 @@ func main() {
 	go func() {
 		defer close(httpDone)
 		_ = httpSrv.Shutdown(shutdown)
+		_ = pubMgr.Shutdown(shutdown)
 	}()
 	if backupDone != nil {
 		recovery, stopRecovery := context.WithTimeout(context.Background(), backup.WriterRecoveryTimeout+30*time.Second)
