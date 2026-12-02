@@ -31,11 +31,15 @@ type Service struct {
 	DeployScript   string
 	IsSelf         bool
 	HealthURL      string
-	DeploymentMode DeploymentMode
-	TemplateConfig string
-	ConfigVersion  int64 `json:"config_version"`
-	CreatedAt      time.Time
-	UpdatedAt      time.Time
+	DeploymentMode       DeploymentMode
+	TemplateConfig       string
+	ConfigVersion        int64 `json:"config_version"`
+	PublishEnabled       bool  `json:"publish_enabled"`
+	PublishContainerPort int   `json:"publish_container_port"`
+	PublishPort          *int  `json:"publish_port"`
+	PublishRequireAuth   bool  `json:"publish_require_auth"`
+	CreatedAt            time.Time
+	UpdatedAt            time.Time
 }
 
 type EnvVar struct {
