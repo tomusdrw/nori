@@ -51,6 +51,7 @@ func renderTemplateAsCustomScript(svc *store.Service) (string, error) {
 	if plan == nil {
 		return "", fmt.Errorf("service already uses a Custom deployment script")
 	}
+	plan.Published = svc.PublishEnabled
 	return plan.RenderCustomScript()
 }
 

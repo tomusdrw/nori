@@ -22,7 +22,7 @@ const (
   update --target-digest "$TARGET_DIGEST"`
 )
 
-const serviceColumns = `id,name,description,icon_url,watched_image,policy,cron_expr,deploy_script,health_url,is_self,deployment_mode,template_config,config_version,created_at,updated_at,
+const serviceColumns = `id,name,description,icon_url,watched_image,policy,cron_expr,deploy_script,health_url,is_self,deployment_mode,template_config,config_version,publish_enabled,publish_container_port,publish_port,publish_require_auth,created_at,updated_at,
 	COALESCE((SELECT g.name FROM service_group_member m JOIN service_group g ON g.id = m.group_id WHERE m.service_id = service.id), '` + DefaultServiceGroup + `')`
 
 func (s *Store) CreateService(ctx context.Context, svc *Service) error {
@@ -33,11 +33,14 @@ func (s *Store) CreateService(ctx context.Context, svc *Service) error {
 		return err
 	}
 	defer tx.Rollback()
+	if err := s.preparePublishConfig(ctx, tx, svc, nil); err != nil {
+		return err
+	}
 	res, err := tx.ExecContext(ctx,
-		`INSERT INTO service (name, description, icon_url, watched_image, policy, cron_expr, deploy_script, health_url, is_self, deployment_mode, template_config, created_at, updated_at)
-		 VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		`INSERT INTO service (name, description, icon_url, watched_image, policy, cron_expr, deploy_script, health_url, is_self, deployment_mode, template_config, publish_enabled, publish_container_port, publish_port, publish_require_auth, created_at, updated_at)
+		 VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		svc.Name, svc.Description, svc.IconURL, svc.WatchedImage, string(svc.Policy), svc.CronExpr, svc.DeployScript, svc.HealthURL,
-		boolToInt(svc.IsSelf), svc.DeploymentMode, svc.TemplateConfig, now.Unix(), now.Unix())
+		boolToInt(svc.IsSelf), svc.DeploymentMode, svc.TemplateConfig, boolToInt(svc.PublishEnabled), svc.PublishContainerPort, nullableInt(svc.PublishPort), boolToInt(svc.PublishRequireAuth), now.Unix(), now.Unix())
 	if err != nil {
 		return err
 	}
@@ -80,10 +83,10 @@ func (s *Store) UpdateService(ctx context.Context, svc *Service) error {
 	}
 	defer tx.Rollback()
 	result, err := tx.ExecContext(ctx,
-		`UPDATE service SET name=?, description=?, icon_url=?, watched_image=?, policy=?, cron_expr=?, deploy_script=?, health_url=?, is_self=?, deployment_mode=?, template_config=?, updated_at=?
+		`UPDATE service SET name=?, description=?, icon_url=?, watched_image=?, policy=?, cron_expr=?, deploy_script=?, health_url=?, is_self=?, deployment_mode=?, template_config=?, publish_enabled=?, publish_container_port=?, publish_port=?, publish_require_auth=?, updated_at=?
 		 WHERE id=?`,
 		svc.Name, svc.Description, svc.IconURL, svc.WatchedImage, string(svc.Policy), svc.CronExpr, svc.DeployScript, svc.HealthURL,
-		boolToInt(svc.IsSelf), svc.DeploymentMode, svc.TemplateConfig, now.Unix(), svc.ID)
+		boolToInt(svc.IsSelf), svc.DeploymentMode, svc.TemplateConfig, boolToInt(svc.PublishEnabled), svc.PublishContainerPort, nullableInt(svc.PublishPort), boolToInt(svc.PublishRequireAuth), now.Unix(), svc.ID)
 	if err != nil {
 		return err
 	}
@@ -204,8 +207,13 @@ func scanService(sc rowScanner) (*Service, error) {
 	var deploymentMode string
 	var templateConfig string
 	var configVersion int64
+	var publishEnabled int
+	var publishContainerPort int
+	var publishPort sql.NullInt64
+	var publishRequireAuth int
 	err := sc.Scan(&svc.ID, &svc.Name, &svc.Description, &svc.IconURL, &svc.WatchedImage, &policy,
-		&svc.CronExpr, &svc.DeployScript, &healthURL, &isSelf, &deploymentMode, &templateConfig, &configVersion, &created, &updated, &svc.Group)
+		&svc.CronExpr, &svc.DeployScript, &healthURL, &isSelf, &deploymentMode, &templateConfig, &configVersion,
+		&publishEnabled, &publishContainerPort, &publishPort, &publishRequireAuth, &created, &updated, &svc.Group)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -218,6 +226,13 @@ func scanService(sc rowScanner) (*Service, error) {
 	svc.DeploymentMode = DeploymentMode(deploymentMode)
 	svc.TemplateConfig = templateConfig
 	svc.ConfigVersion = configVersion
+	svc.PublishEnabled = publishEnabled != 0
+	svc.PublishContainerPort = publishContainerPort
+	if publishPort.Valid {
+		p := int(publishPort.Int64)
+		svc.PublishPort = &p
+	}
+	svc.PublishRequireAuth = publishRequireAuth != 0
 	svc.CreatedAt = time.Unix(created, 0).UTC()
 	svc.UpdatedAt = time.Unix(updated, 0).UTC()
 	return &svc, nil

@@ -1,15 +1,17 @@
 package web
 
 import (
+	"fmt"
 	"nori/internal/notify"
+	"nori/internal/publish"
 	"nori/internal/store"
 )
 
-templ SettingsPage(botName string, csrf string, errMsg string, saved bool, mcpConfig store.MCPConfig, mcpView mcpSettingsView, channels Channels, routing notify.Routing) {
-	@Layout("Settings", "Settings", csrf, settingsContent(botName, csrf, errMsg, saved, mcpConfig, mcpView, channels, routing))
+templ SettingsPage(botName string, csrf string, errMsg string, saved bool, mcpConfig store.MCPConfig, mcpView mcpSettingsView, channels Channels, routing notify.Routing, publishPool publish.PoolSnapshot) {
+	@Layout("Settings", "Settings", csrf, settingsContent(botName, csrf, errMsg, saved, mcpConfig, mcpView, channels, routing, publishPool))
 }
 
-templ settingsContent(botName string, csrf string, errMsg string, saved bool, mcpConfig store.MCPConfig, mcpView mcpSettingsView, channels Channels, routing notify.Routing) {
+templ settingsContent(botName string, csrf string, errMsg string, saved bool, mcpConfig store.MCPConfig, mcpView mcpSettingsView, channels Channels, routing notify.Routing, publishPool publish.PoolSnapshot) {
 	<section class="page-heading form-heading">
 		<div>
 			<h1>Settings</h1>
@@ -90,6 +92,45 @@ templ settingsContent(botName string, csrf string, errMsg string, saved bool, mc
 				<div class="form-notes notify-notes">
 					<p class="field-help">Channels are configured through environment variables at startup and cannot be changed here. A channel that is configured later starts with all events enabled.</p>
 				</div>
+			</div>
+		</section>
+		<section class="panel form-panel">
+			<div class="panel-heading">
+				<div>
+					<h2>Published port pool</h2>
+					<p>Pre-registered HTTP reverse-proxy ports available to services. Configured at startup via <code>--publish-ports</code> or <code>NORI_PUBLISH_PORT_RANGE</code>.</p>
+				</div>
+			</div>
+			<div class="panel-body notification-options">
+				if publishPool.Enabled {
+					<div class="channel-status">
+						<div class="channel-row">
+							<div class="channel-name">
+								<strong>Pool range</strong>
+								<span class="badge badge-notify-configured">
+									if publishPool.RangeStart == publishPool.RangeEnd {
+										{ fmt.Sprintf("%d", publishPool.RangeStart) }
+									} else {
+										{ fmt.Sprintf("%d–%d", publishPool.RangeStart, publishPool.RangeEnd) }
+									}
+								</span>
+							</div>
+							<p class="field-help">
+								Network: <code>{ publishPool.Network }</code> · Scheme: <code>{ publishPool.Scheme }</code> · Assigned: <strong>{ fmt.Sprintf("%d / %d", publishPool.TotalPorts-publishPool.AvailablePorts, publishPool.TotalPorts) }</strong>
+							</p>
+						</div>
+					</div>
+				} else {
+					<div class="channel-status">
+						<div class="channel-row">
+							<div class="channel-name">
+								<strong>Port pool</strong>
+								<span class="badge badge-notify-missing">Not configured</span>
+							</div>
+							<p class="field-help">Run launcher with <code>--publish-ports 18000-18049</code> or set <code>NORI_PUBLISH_PORT_RANGE</code> and restart Nori to enable service publishing.</p>
+						</div>
+					</div>
+				}
 			</div>
 		</section>
 		<section class="panel form-panel">

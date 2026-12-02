@@ -15,6 +15,7 @@ import (
 
 	"github.com/a-h/templ"
 	"nori/internal/backup"
+	"nori/internal/publish"
 	"nori/internal/resources"
 	"nori/internal/store"
 )
@@ -112,7 +113,7 @@ func TestFeatureLayouts(t *testing.T) {
 		component     templ.Component
 		probe         string
 	}{
-		{"settings", "Settings", SettingsPage("Test", "csrf", "", false, store.MCPConfig{}, mcpSettingsView{}, Channels{}, nil), `
+		{"settings", "Settings", SettingsPage("Test", "csrf", "", false, store.MCPConfig{}, mcpSettingsView{}, Channels{}, nil, publish.PoolSnapshot{}), `
 			const matrix = document.querySelector('.notify-matrix-wrap');
 			checkLayout(matrix.scrollWidth <= matrix.clientWidth + 1, 'notification controls fit');
 		`},

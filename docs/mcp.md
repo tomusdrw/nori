@@ -23,6 +23,7 @@ on an already initialized client connection.
 | Backup storage, disks, and recovery-key tools | `internal/web/mcp_backup_admin.go` |
 | Archive transfer and restore tools | `internal/web/mcp_backup_recovery.go` |
 | Resource measurements, resource settings, and configuration revisions | `internal/web/mcp_diagnostics.go` |
+| Port-based HTTP service publishing (`get_publish_pool`, reverse proxy, cookie scrubbing) | `internal/publish/manager.go`, `internal/publish/proxy.go`, `internal/web/mcp.go` |
 | Atomic service saves and conflict detection | `internal/store/service_config.go` |
 | Bounded deployment-log reads | `internal/store/deployment_read.go` |
 | Live scheduled-service configuration | `internal/scheduler/scheduler.go`, `internal/store/schedule.go` |
@@ -94,6 +95,15 @@ on an already initialized client connection.
   its line tail before the server receives logs. Failure
   to load/parse the values fails closed. The environment template response is
   constructed separately from names and markers so redaction cannot corrupt it.
+- Port-based service publishing (`get_publish_pool` under `nori:read`, and
+  `publish_*` fields on `create_service` / `update_service` under `nori:write`)
+  must never weaken Nori's admin session boundary. Published ports default to
+  `publish_require_auth=true`, mint a publish-only `nori_publish_session` cookie
+  that is rejected by Nori's admin UI/API/MCP routes, and unconditionally strip
+  `nori_session`, `nori_csrf`, and `nori_publish_session` from both inbound
+  `Cookie` headers and upstream `Set-Cookie` responses even when
+  `publish_require_auth=false`. `get_publish_pool` is read-only and returns
+  only pool geometry and service port assignments.
 
 ## Public URL setup and settings checks
 

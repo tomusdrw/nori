@@ -5,8 +5,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -1237,4 +1239,160 @@ func TestAutomaticSelfHandoffPassesNotificationRoutingToLauncher(t *testing.T) {
 		}
 		time.Sleep(time.Millisecond)
 	}
+}
+
+func TestExecutorPublishEnvAndTemplateAttachment(t *testing.T) {
+	ctx := context.Background()
+	st, err := store.Open(filepath.Join(t.TempDir(), "nori.db"), make([]byte, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	st.SetPublishPool(18000, 18010)
+
+	var (
+		mu            sync.Mutex
+		capturedEnv   []string
+		deployedNames []string
+	)
+	runner := &funcRunner{run: func(_ context.Context, _ string, env []string, _, _ io.Writer) error {
+		mu.Lock()
+		capturedEnv = append([]string(nil), env...)
+		mu.Unlock()
+		return nil
+	}}
+	dk := &docker.Fake{}
+	ex := New(st, runner, func(_ context.Context, _ string) (string, error) {
+		return "sha256:1111111111111111111111111111111111111111111111111111111111111111", nil
+	}, 0)
+	ex.SetDocker(dk)
+	ex.SetPublishNetwork("nori-publish")
+	ex.SetOnDeploySuccess(func(name string) {
+		mu.Lock()
+		deployedNames = append(deployedNames, name)
+		mu.Unlock()
+	})
+
+	// 1. Custom script with PublishEnabled=true receives NORI_PUBLISH_* env vars.
+	pubSvc := &store.Service{
+		Name:                 "sadoc",
+		WatchedImage:         "ghcr.io/tomusdrw/sadoc:main",
+		Policy:               store.PolicyManual,
+		DeployScript:         "echo deploy",
+		PublishEnabled:       true,
+		PublishContainerPort: 8765,
+		PublishRequireAuth:   true,
+	}
+	if err := st.SaveServiceConfig(ctx, pubSvc, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	id, err := ex.Deploy(ctx, pubSvc.ID, store.TriggerManual)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d := waitForDeployment(t, st, id); d.Status != store.DeploySuccess {
+		t.Fatalf("custom deploy status = %s log = %q", d.Status, d.Log)
+	}
+	mu.Lock()
+	gotEnv := append([]string(nil), capturedEnv...)
+	gotDeployed := append([]string(nil), deployedNames...)
+	capturedEnv = nil
+	mu.Unlock()
+	if !containsEnv(gotEnv, "NORI_PUBLISH_NETWORK=nori-publish") ||
+		!containsEnv(gotEnv, "NORI_PUBLISH_PORT=18000") ||
+		!containsEnv(gotEnv, "NORI_PUBLISH_TARGET_PORT=8765") {
+		t.Fatalf("missing NORI_PUBLISH_* env vars in %v", gotEnv)
+	}
+	if len(gotDeployed) != 1 || gotDeployed[0] != "sadoc" {
+		t.Fatalf("onDeploySuccess = %v, want [sadoc]", gotDeployed)
+	}
+
+	// 2. Custom script with PublishEnabled=false receives none of NORI_PUBLISH_*.
+	plainSvc := &store.Service{
+		Name:         "plain",
+		WatchedImage: "ghcr.io/acme/plain:latest",
+		Policy:       store.PolicyManual,
+		DeployScript: "echo plain",
+	}
+	if err := st.SaveServiceConfig(ctx, plainSvc, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	id2, err := ex.Deploy(ctx, plainSvc.ID, store.TriggerManual)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d := waitForDeployment(t, st, id2); d.Status != store.DeploySuccess {
+		t.Fatalf("plain deploy failed: %q", d.Log)
+	}
+	mu.Lock()
+	plainEnv := append([]string(nil), capturedEnv...)
+	mu.Unlock()
+	for _, entry := range plainEnv {
+		if strings.HasPrefix(entry, "NORI_PUBLISH_") {
+			t.Fatalf("unexpected publish env var for unpublished service: %q", entry)
+		}
+	}
+
+	// 3. Review Focus #5: Postgres template with PublishEnabled=true attaches app (not postgres) to nori-publish and skips host port binding / pre-stop.
+	pgSvc := &store.Service{
+		Name:                 "webapp",
+		WatchedImage:         "ghcr.io/acme/webapp:latest",
+		Policy:               store.PolicyManual,
+		DeploymentMode:       store.DeploymentModePostgres,
+		TemplateConfig:       `{"version":1,"internal_port":3000,"restart_policy":"unless-stopped","health":{"command":"true","timeout_seconds":30},"postgres":{"image":"postgres:16.4","database":"app","user":"app","password_env":"POSTGRES_PASSWORD","connection_url_env":"DATABASE_URL","ready_timeout_seconds":30}}`,
+		PublishEnabled:       true,
+		PublishContainerPort: 3000,
+		PublishRequireAuth:   true,
+	}
+	if err := st.SaveServiceConfig(ctx, pgSvc, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	envContent := fmt.Sprintf("POSTGRES_DB=app\nPOSTGRES_USER=app\nPOSTGRES_PASSWORD=secret\nDATABASE_URL=postgres://app:secret@nori-%d-postgres/app?sslmode=disable\n", pgSvc.ID)
+	if err := st.SetEnvFile(ctx, pgSvc.ID, envContent); err != nil {
+		t.Fatal(err)
+	}
+	id3, err := ex.Deploy(ctx, pgSvc.ID, store.TriggerManual)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d := waitForDeployment(t, st, id3); d.Status != store.DeploySuccess {
+		t.Fatalf("postgres template deploy failed: %q", d.Log)
+	}
+	if !containsOperation(dk.Operations, "ensure publish network nori-publish") {
+		t.Fatalf("expected ensure publish network in %v", dk.Operations)
+	}
+	appName := fmt.Sprintf("nori-%d-app", pgSvc.ID)
+	dbName := fmt.Sprintf("nori-%d-postgres", pgSvc.ID)
+	app := dk.ManagedContainers[appName]
+	db := dk.ManagedContainers[dbName]
+	if app.PublishedPort != 0 {
+		t.Fatalf("published template app PublishedPort = %d, want 0", app.PublishedPort)
+	}
+	if !containsEnv(app.Networks, "nori-publish") {
+		t.Fatalf("app Networks = %v, want nori-publish", app.Networks)
+	}
+	if containsEnv(db.Networks, "nori-publish") {
+		t.Fatalf("postgres DB container must NOT join nori-publish: %v", db.Networks)
+	}
+
+	// Redeploy should NOT stop current app before candidate creation.
+	dk.Operations = nil
+	id4, err := ex.Deploy(ctx, pgSvc.ID, store.TriggerManual)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d := waitForDeployment(t, st, id4); d.Status != store.DeploySuccess {
+		t.Fatalf("postgres template redeploy failed: %q", d.Log)
+	}
+	if containsOperation(dk.Operations, "stop container "+appName) {
+		t.Fatalf("current app should not be stopped before candidate creation when Nori publishes it: %v", dk.Operations)
+	}
+}
+
+type funcRunner struct {
+	run func(ctx context.Context, script string, env []string, stdout, stderr io.Writer) error
+}
+
+func (f *funcRunner) Run(ctx context.Context, script string, env []string, stdout, stderr io.Writer) error {
+	return f.run(ctx, script, env, stdout, stderr)
 }

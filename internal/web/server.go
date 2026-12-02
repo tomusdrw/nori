@@ -9,6 +9,7 @@ import (
 	"io"
 	"io/fs"
 	"log"
+	"net"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -29,6 +30,7 @@ import (
 	"nori/internal/mcpauth"
 	"nori/internal/notify"
 	"nori/internal/poller"
+	"nori/internal/publish"
 	"nori/internal/store"
 	terminalsession "nori/internal/terminal"
 )
@@ -36,6 +38,14 @@ import (
 type selfEnvironmentStore interface {
 	EditableEnvironment() (string, error)
 	ReplaceEditableEnvironment(string) error
+}
+
+// Publisher manages the pre-registered host port pool and live reverse-proxy
+// listeners for opted-in services.
+type Publisher interface {
+	Reconcile(context.Context) error
+	ServiceStatus(*store.Service) string
+	PoolSnapshot(context.Context) (publish.PoolSnapshot, error)
 }
 
 type Server struct {
@@ -50,6 +60,54 @@ type Server struct {
 	channels        Channels
 	router          chi.Router
 	backups         *backupPages
+	publisher       Publisher
+}
+
+// SetPublisher connects the port-based HTTP reverse-proxy manager to the web
+// server and MCP tools.
+func (s *Server) SetPublisher(p Publisher) {
+	s.publisher = p
+}
+
+func (s *Server) publishPoolSnapshot(ctx context.Context) publish.PoolSnapshot {
+	if s.publisher == nil {
+		return publish.PoolSnapshot{}
+	}
+	snap, err := s.publisher.PoolSnapshot(ctx)
+	if err != nil {
+		return publish.PoolSnapshot{}
+	}
+	return snap
+}
+
+func (s *Server) publishStatus(svc *store.Service) string {
+	if s.publisher == nil {
+		if svc != nil && svc.PublishEnabled && svc.PublishPort != nil {
+			return "pool_disabled"
+		}
+		return "disabled"
+	}
+	return s.publisher.ServiceStatus(svc)
+}
+
+func publishURLForRequest(hostHeader, scheme string, port int) string {
+	if port <= 0 {
+		return ""
+	}
+	if scheme != "https" {
+		scheme = "http"
+	}
+	hostname := strings.TrimSpace(hostHeader)
+	if h, _, err := net.SplitHostPort(hostname); err == nil {
+		hostname = h
+	}
+	if hostname == "" {
+		hostname = "localhost"
+	}
+	if strings.Contains(hostname, ":") && !strings.HasPrefix(hostname, "[") {
+		hostname = "[" + hostname + "]"
+	}
+	return fmt.Sprintf("%s://%s:%d", scheme, hostname, port)
 }
 
 func NewServer(st *store.Store, dk docker.Client, ex *executor.Executor, pl *poller.Poller, a *auth.Auth, channels Channels, terminals ...terminalsession.Attacher) *Server {
@@ -277,7 +335,7 @@ func (s *Server) handleSettingsGet(w http.ResponseWriter, r *http.Request) {
 	}
 	view := s.mcpSettingsView(r.Context())
 	view.GrantRevoked = r.URL.Query().Get("mcp_grant_revoked") == "1"
-	_ = SettingsPage(BotName(r.Context()), s.csrf(r), "", r.URL.Query().Get("saved") == "1", cfg, view, s.channels, routing).Render(r.Context(), w)
+	_ = SettingsPage(BotName(r.Context()), s.csrf(r), "", r.URL.Query().Get("saved") == "1", cfg, view, s.channels, routing, s.publishPoolSnapshot(r.Context())).Render(r.Context(), w)
 }
 
 func (s *Server) handleSettingsPost(w http.ResponseWriter, r *http.Request) {
@@ -331,7 +389,7 @@ func (s *Server) renderSettingsError(w http.ResponseWriter, r *http.Request, bot
 	// Preserve whatever the user typed (not the normalized value) so they can
 	// see and fix their input on re-render.
 	cfg := store.MCPConfig{Enabled: r.FormValue("mcp_enabled") == "1", PublicURL: r.FormValue("mcp_public_url")}
-	_ = SettingsPage(botName, s.csrf(r), errMsg, false, cfg, s.mcpSettingsView(r.Context()), s.channels, routing).Render(r.Context(), w)
+	_ = SettingsPage(botName, s.csrf(r), errMsg, false, cfg, s.mcpSettingsView(r.Context()), s.channels, routing, s.publishPoolSnapshot(r.Context())).Render(r.Context(), w)
 }
 
 func (s *Server) handleMCPRevoke(w http.ResponseWriter, r *http.Request) {
@@ -394,7 +452,7 @@ func (s *Server) handleMCPGrantRevoke(w http.ResponseWriter, r *http.Request) {
 		view := s.mcpSettingsView(r.Context())
 		view.GrantError = "Could not confirm that the connection was revoked. It may still be active."
 		w.WriteHeader(http.StatusInternalServerError)
-		_ = SettingsPage(BotName(r.Context()), s.csrf(r), "", false, cfg, view, s.channels, routing).Render(r.Context(), w)
+		_ = SettingsPage(BotName(r.Context()), s.csrf(r), "", false, cfg, view, s.channels, routing, s.publishPoolSnapshot(r.Context())).Render(r.Context(), w)
 		return
 	}
 	log.Print("mcp: administrator revoked one OAuth connection")
@@ -583,6 +641,10 @@ func (s *Server) loadViews(ctx context.Context) ([]ServiceView, error) {
 			RecentLogs:     s.recentLogs(ctx, cs, 6),
 			Managed:        svc.IsSelf,
 			ManualScript:   svc.DeploymentMode == store.DeploymentModeManualScript,
+			PublishStatus:  s.publishStatus(svc),
+		}
+		if svc.PublishEnabled && svc.PublishPort != nil {
+			v.PublishPort = *svc.PublishPort
 		}
 		v.UpdateAvailable = !v.ManualScript && runningDigest != "" && latest != "" && runningDigest != latest
 		views = append(views, v)
@@ -617,6 +679,19 @@ func (s *Server) renderServiceForm(w http.ResponseWriter, r *http.Request, form 
 	for _, group := range groups {
 		form.GroupSuggestions = append(form.GroupSuggestions, group.Name)
 	}
+	snap := s.publishPoolSnapshot(r.Context())
+	form.PublishPoolEnabled = snap.Enabled
+	if snap.Enabled {
+		if snap.RangeStart == snap.RangeEnd {
+			form.PublishPoolRange = strconv.Itoa(snap.RangeStart)
+		} else {
+			form.PublishPoolRange = fmt.Sprintf("%d–%d", snap.RangeStart, snap.RangeEnd)
+		}
+	}
+	form.PublishNetwork = snap.Network
+	if !editing && r.Method == http.MethodGet {
+		form.PublishRequireAuth = true
+	}
 	_ = ServiceFormPage(form, s.csrf(r), editing, action, message).Render(r.Context(), w)
 }
 
@@ -637,15 +712,18 @@ func (s *Server) handleServiceCreate(w http.ResponseWriter, r *http.Request) {
 	}
 	form := parseServiceForm(r)
 	svc := &store.Service{
-		Name:         form.Name,
-		Description:  form.Description,
-		IconURL:      form.IconURL,
-		Group:        form.Group,
-		WatchedImage: form.WatchedImage,
-		Policy:       store.Policy(form.Policy),
-		CronExpr:     form.CronExpr,
-		DeployScript: form.DeployScript,
-		HealthURL:    form.HealthURL,
+		Name:                 form.Name,
+		Description:          form.Description,
+		IconURL:              form.IconURL,
+		Group:                form.Group,
+		WatchedImage:         form.WatchedImage,
+		Policy:               store.Policy(form.Policy),
+		CronExpr:             form.CronExpr,
+		DeployScript:         form.DeployScript,
+		HealthURL:            form.HealthURL,
+		PublishEnabled:       form.PublishEnabled,
+		PublishContainerPort: form.PublishContainerPort,
+		PublishRequireAuth:   form.PublishRequireAuth,
 	}
 	mode, config, err := normalizedTemplateConfig(form.DeploymentMode, form.TemplateConfig)
 	if err != nil {
@@ -724,6 +802,15 @@ func (s *Server) handleServiceUpdate(w http.ResponseWriter, r *http.Request) {
 	svc.CronExpr = form.CronExpr
 	svc.DeployScript = form.DeployScript
 	svc.HealthURL = form.HealthURL
+	if !svc.IsSelf {
+		svc.PublishEnabled = form.PublishEnabled
+		svc.PublishContainerPort = form.PublishContainerPort
+		svc.PublishRequireAuth = form.PublishRequireAuth
+		if svc.PublishPort != nil {
+			form.PublishPort = *svc.PublishPort
+		}
+		form.PublishStatus = s.publishStatus(&previous)
+	}
 	mode, config, err := normalizedTemplateConfig(form.DeploymentMode, form.TemplateConfig)
 	if err != nil {
 		s.renderServiceForm(w, r, form, true, "/services/"+svc.Name, err.Error())
@@ -745,6 +832,7 @@ func (s *Server) handleServiceUpdate(w http.ResponseWriter, r *http.Request) {
 			current, currentErr := s.store.GetService(r.Context(), svc.ID)
 			if currentErr == nil {
 				conflictForm := serviceForm(current)
+				conflictForm.PublishStatus = s.publishStatus(current)
 				conflictForm.EnvFile, currentErr = s.store.GetEnvFile(r.Context(), current.ID)
 				if currentErr != nil {
 					http.Error(w, "could not reload service configuration", http.StatusInternalServerError)
@@ -763,6 +851,7 @@ func (s *Server) handleServiceUpdate(w http.ResponseWriter, r *http.Request) {
 		}
 		if !svc.IsSelf {
 			retryForm := serviceForm(svc)
+			retryForm.PublishStatus = s.publishStatus(&previous)
 			// Preserve the precondition the client actually submitted; upgrading it
 			// to the freshly read version could let a retry commit stale fields.
 			retryForm.ConfigVersion = form.ConfigVersion
@@ -794,6 +883,7 @@ func (s *Server) handleServiceDelete(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
+	s.reconcilePublish(r.Context())
 	log.Printf("service: deleted %q", svc.Name)
 	http.Redirect(w, r, "/", http.StatusSeeOther)
 }
@@ -893,6 +983,11 @@ func (s *Server) handleServiceDetail(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
+	}
+	if svc.PublishEnabled && svc.PublishPort != nil {
+		snap := s.publishPoolSnapshot(r.Context())
+		data.PublishURL = publishURLForRequest(r.Host, snap.Scheme, *svc.PublishPort)
+		data.PublishStatus = s.publishStatus(svc)
 	}
 	_ = ServiceDetailPage(data, s.csrf(r)).Render(r.Context(), w)
 }
@@ -1100,6 +1195,7 @@ func (s *Server) serviceToEditForm(ctx context.Context, svc *store.Service) (Ser
 		return ServiceFormData{}, err
 	}
 	form := serviceForm(svc)
+	form.PublishStatus = s.publishStatus(svc)
 	form.EnvFile = content
 	if form.DeploymentMode == string(store.DeploymentModeSingleContainer) || form.DeploymentMode == string(store.DeploymentModePostgres) {
 		form.TemplatePreview, err = templatePreview(svc)
@@ -1111,12 +1207,20 @@ func (s *Server) serviceToEditForm(ctx context.Context, svc *store.Service) (Ser
 }
 
 func serviceForm(svc *store.Service) ServiceFormData {
+	port := 0
+	if svc.PublishPort != nil {
+		port = *svc.PublishPort
+	}
 	return ServiceFormData{
 		Name: svc.Name, Description: svc.Description, IconURL: svc.IconURL, Group: svc.Group, WatchedImage: svc.WatchedImage, Policy: string(svc.Policy),
 		CronExpr: svc.CronExpr, DeployScript: svc.DeployScript, HealthURL: svc.HealthURL, IsSelf: svc.IsSelf,
 		ConfigVersion:  svc.ConfigVersion,
 		DeploymentMode: string(svc.DeploymentMode), TemplateConfig: svc.TemplateConfig,
-		ManualScript: svc.DeploymentMode == store.DeploymentModeManualScript,
+		ManualScript:         svc.DeploymentMode == store.DeploymentModeManualScript,
+		PublishEnabled:       svc.PublishEnabled,
+		PublishContainerPort: svc.PublishContainerPort,
+		PublishPort:          port,
+		PublishRequireAuth:   svc.PublishRequireAuth,
 	}
 }
 
@@ -1140,6 +1244,9 @@ func parseServiceForm(r *http.Request) ServiceFormData {
 		}
 	}
 	configVersion, _ := strconv.ParseInt(r.FormValue("expected_config_version"), 10, 64)
+	publishEnabled := r.FormValue("publish_enabled") == "1"
+	publishContainerPort, _ := strconv.Atoi(strings.TrimSpace(r.FormValue("publish_container_port")))
+	publishRequireAuth := r.FormValue("publish_require_auth") == "1"
 	return ServiceFormData{
 		Description: executor.NormalizeNewlines(r.FormValue("description")),
 		IconURL:     r.PostFormValue("icon_url"),
@@ -1150,7 +1257,10 @@ func parseServiceForm(r *http.Request) ServiceFormData {
 		EnvFile:        executor.NormalizeNewlines(r.FormValue("env_file")),
 		ConfigVersion:  configVersion,
 		DeploymentMode: mode, TemplateConfig: executor.NormalizeNewlines(templateConfig),
-		ManualScript: mode == string(store.DeploymentModeManualScript),
+		ManualScript:         mode == string(store.DeploymentModeManualScript),
+		PublishEnabled:       publishEnabled,
+		PublishContainerPort: publishContainerPort,
+		PublishRequireAuth:   publishRequireAuth,
 	}
 }
 

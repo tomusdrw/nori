@@ -440,6 +440,8 @@ func TestEditableEnvironmentHidesLauncherManagedValues(t *testing.T) {
 			"NORI_CONFIG_VOLUME=config-volume\n"+
 			"NORI_SELF_CONTAINER=nori\n"+
 			"NORI_SELF_IMAGE=ghcr.io/acme/nori:latest\n"+
+			"NORI_PUBLISH_PORT_RANGE=18000-18049\n"+
+			"NORI_PUBLISH_NETWORK=nori-publish\n"+
 			"NORI_POLL_INTERVAL=30s\n"+
 			"VIRTUAL_HOST=nori.example.com\n",
 	), 0o600); err != nil {
@@ -457,6 +459,8 @@ func TestEditableEnvironmentHidesLauncherManagedValues(t *testing.T) {
 		"NORI_CONFIG_VOLUME",
 		"NORI_SELF_CONTAINER",
 		"NORI_SELF_IMAGE",
+		"NORI_PUBLISH_PORT_RANGE",
+		"NORI_PUBLISH_NETWORK",
 	} {
 		if strings.Contains(content, hidden) {
 			t.Errorf("editable environment exposes protected key %s: %q", hidden, content)
@@ -529,6 +533,8 @@ func TestReplaceEditableEnvironmentRejectsProtectedValuesWithoutChangingFile(t *
 		"NORI_CONFIG_VOLUME",
 		"NORI_SELF_CONTAINER",
 		"NORI_SELF_IMAGE",
+		"NORI_PUBLISH_PORT_RANGE",
+		"NORI_PUBLISH_NETWORK",
 	} {
 		t.Run(protected, func(t *testing.T) {
 			l := &Launcher{ConfigDir: t.TempDir()}
@@ -560,6 +566,8 @@ func TestReplaceEditableEnvironmentEmptyPreservesAllProtectedValues(t *testing.T
 		"NORI_CONFIG_VOLUME=config-volume\n" +
 		"NORI_SELF_CONTAINER=nori\n" +
 		"NORI_SELF_IMAGE=ghcr.io/acme/nori:latest\n" +
+		"NORI_PUBLISH_PORT_RANGE=18000-18049\n" +
+		"NORI_PUBLISH_NETWORK=nori-publish\n" +
 		"VIRTUAL_HOST=nori.example.com\n"
 	if err := os.WriteFile(l.envPath(), []byte(original), 0o600); err != nil {
 		t.Fatal(err)
@@ -574,12 +582,14 @@ func TestReplaceEditableEnvironmentEmptyPreservesAllProtectedValues(t *testing.T
 	}
 	values := dotenvValues(t, string(data))
 	for key, want := range map[string]string{
-		"NORI_KEY":            "encryption-secret",
-		"NORI_SESSION_KEY":    "session-secret",
-		"NORI_ADMIN_HASH":     "admin-secret",
-		"NORI_CONFIG_VOLUME":  "config-volume",
-		"NORI_SELF_CONTAINER": "nori",
-		"NORI_SELF_IMAGE":     "ghcr.io/acme/nori:latest",
+		"NORI_KEY":                "encryption-secret",
+		"NORI_SESSION_KEY":        "session-secret",
+		"NORI_ADMIN_HASH":         "admin-secret",
+		"NORI_CONFIG_VOLUME":      "config-volume",
+		"NORI_SELF_CONTAINER":     "nori",
+		"NORI_SELF_IMAGE":         "ghcr.io/acme/nori:latest",
+		"NORI_PUBLISH_PORT_RANGE": "18000-18049",
+		"NORI_PUBLISH_NETWORK":    "nori-publish",
 	} {
 		if values[key] != want {
 			t.Errorf("%s = %q, want %q", key, values[key], want)
@@ -726,4 +736,182 @@ func equal(a, b []string) bool {
 		}
 	}
 	return true
+}
+
+type scriptRunner struct {
+	calls       [][]string
+	inspectErrs map[string]error
+	outputs     map[string]string
+}
+
+func (s *scriptRunner) Run(_ context.Context, name string, args ...string) error {
+	call := append([]string{name}, args...)
+	s.calls = append(s.calls, call)
+	return nil
+}
+
+func (s *scriptRunner) Output(_ context.Context, name string, args ...string) (string, error) {
+	key := strings.Join(append([]string{name}, args...), " ")
+	if err, ok := s.inspectErrs[key]; ok {
+		return "", err
+	}
+	return s.outputs[key], nil
+}
+
+func TestLauncherUpPublishPortsBootstrapAndUpdate(t *testing.T) {
+	t.Run("bootstrap default network and range", func(t *testing.T) {
+		runner := &scriptRunner{
+			inspectErrs: map[string]error{
+				"docker container inspect --format {{.Id}} nori": os.ErrNotExist,
+				"docker network inspect nori-publish":            os.ErrNotExist,
+			},
+		}
+		l := &Launcher{
+			ConfigDir: t.TempDir(),
+			Runner:    runner,
+			Random:    bytes.NewReader(bytes.Repeat([]byte{7}, 64)),
+		}
+		err := l.Up(context.Background(), UpOptions{
+			Image:             "ghcr.io/acme/nori:latest",
+			AdminPasswordHash: "hashed",
+			PublishPorts:      "18000-18049",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		spec, err := l.Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if spec.PublishPortMapping != "18000-18049:18000-18049" || spec.PublishNetwork != "nori-publish" {
+			t.Fatalf("unexpected publish spec: %+v", spec)
+		}
+		envData, err := os.ReadFile(l.envPath())
+		if err != nil {
+			t.Fatal(err)
+		}
+		values := dotenvValues(t, string(envData))
+		if values["NORI_PUBLISH_PORT_RANGE"] != "18000-18049" {
+			t.Fatalf("NORI_PUBLISH_PORT_RANGE = %q, want 18000-18049", values["NORI_PUBLISH_PORT_RANGE"])
+		}
+		if len(runner.calls) != 2 {
+			t.Fatalf("calls = %v, want network create + docker run", runner.calls)
+		}
+		assertContainsArgPair(t, runner.calls[0], "--label", "nori.managed=true")
+		assertContainsArgPair(t, runner.calls[0], "--label", "nori.role=publish")
+		assertContainsArgs(t, runner.calls[0], "nori-publish")
+		assertContainsArgPair(t, runner.calls[1], "-p", "8080:8080")
+		assertContainsArgPair(t, runner.calls[1], "-p", "18000-18049:18000-18049")
+		assertContainsArgPair(t, runner.calls[1], "--network", "nori-publish")
+	})
+
+	t.Run("host ip prefix with existing custom network uses create connect start", func(t *testing.T) {
+		runner := &scriptRunner{
+			inspectErrs: map[string]error{
+				"docker container inspect --format {{.Id}} nori": os.ErrNotExist,
+				"docker network inspect custom-pub":              os.ErrNotExist,
+			},
+		}
+		l := &Launcher{
+			ConfigDir: t.TempDir(),
+			Runner:    runner,
+			Random:    bytes.NewReader(bytes.Repeat([]byte{7}, 64)),
+		}
+		err := l.Up(context.Background(), UpOptions{
+			Image:             "ghcr.io/acme/nori:latest",
+			AdminPasswordHash: "hashed",
+			Network:           "proxy-net",
+			PublishPorts:      "127.0.0.1:18000-18009",
+			PublishNetwork:    "custom-pub",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		spec, err := l.Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if spec.PublishPortMapping != "127.0.0.1:18000-18009:18000-18009" || spec.PublishNetwork != "custom-pub" {
+			t.Fatalf("unexpected spec: %+v", spec)
+		}
+		envData, err := os.ReadFile(l.envPath())
+		if err != nil {
+			t.Fatal(err)
+		}
+		values := dotenvValues(t, string(envData))
+		if values["NORI_PUBLISH_PORT_RANGE"] != "18000-18009" || values["NORI_PUBLISH_NETWORK"] != "custom-pub" {
+			t.Fatalf("unexpected env: %+v", values)
+		}
+		if len(runner.calls) != 4 {
+			t.Fatalf("calls = %v, want network create + create + connect + start", runner.calls)
+		}
+		if runner.calls[1][1] != "create" {
+			t.Fatalf("expected docker create, got %v", runner.calls[1])
+		}
+		assertContainsArgPair(t, runner.calls[1], "--network", "proxy-net")
+		assertContainsArgPair(t, runner.calls[1], "-p", "127.0.0.1:18000-18009:18000-18009")
+		if !equal(runner.calls[2], []string{"docker", "network", "connect", "custom-pub", "nori"}) {
+			t.Fatalf("connect call = %v", runner.calls[2])
+		}
+		if !equal(runner.calls[3], []string{"docker", "start", "nori"}) {
+			t.Fatalf("start call = %v", runner.calls[3])
+		}
+
+		// Update preserves publish mapping and network across self-updates.
+		runner.calls = nil
+		if err := l.Update(context.Background(), "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"); err != nil {
+			t.Fatal(err)
+		}
+		foundCreate := false
+		for _, c := range runner.calls {
+			if len(c) > 1 && c[1] == "create" {
+				foundCreate = true
+				assertContainsArgPair(t, c, "-p", "127.0.0.1:18000-18009:18000-18009")
+			}
+		}
+		if !foundCreate {
+			t.Fatalf("Update did not preserve publish create/connect flow: %v", runner.calls)
+		}
+
+		// Clearing publish ports removes spec fields and env keys.
+		runner.calls = nil
+		if err := l.Up(context.Background(), UpOptions{ClearPublishPorts: true}); err != nil {
+			t.Fatal(err)
+		}
+		spec, err = l.Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if spec.PublishPortMapping != "" || spec.PublishNetwork != "" {
+			t.Fatalf("publish fields not cleared: %+v", spec)
+		}
+		envData, err = os.ReadFile(l.envPath())
+		if err != nil {
+			t.Fatal(err)
+		}
+		values = dotenvValues(t, string(envData))
+		if _, ok := values["NORI_PUBLISH_PORT_RANGE"]; ok {
+			t.Fatalf("NORI_PUBLISH_PORT_RANGE should be removed")
+		}
+		if _, ok := values["NORI_PUBLISH_NETWORK"]; ok {
+			t.Fatalf("NORI_PUBLISH_NETWORK should be removed")
+		}
+	})
+
+	t.Run("rejects host network with publish ports", func(t *testing.T) {
+		l := &Launcher{
+			ConfigDir: t.TempDir(),
+			Runner:    &fakeRunner{},
+			Random:    bytes.NewReader(bytes.Repeat([]byte{7}, 64)),
+		}
+		err := l.Up(context.Background(), UpOptions{
+			Image:             "ghcr.io/acme/nori:latest",
+			AdminPasswordHash: "hashed",
+			Network:           "host",
+			PublishPorts:      "18000-18009",
+		})
+		if err == nil {
+			t.Fatal("expected error combining --network host with --publish-ports")
+		}
+	})
 }

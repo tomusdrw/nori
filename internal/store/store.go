@@ -26,8 +26,18 @@ func dsn(path string) string {
 }
 
 type Store struct {
-	db  *sql.DB
-	key []byte
+	db               *sql.DB
+	key              []byte
+	publishPoolStart int
+	publishPoolEnd   int
+}
+
+// SetPublishPool configures the inclusive port range available for automatic
+// assignment when services opt into port-based publishing. Passing 0, 0
+// disables allocation.
+func (s *Store) SetPublishPool(start, end int) {
+	s.publishPoolStart = start
+	s.publishPoolEnd = end
 }
 
 const schema = `
@@ -45,6 +55,10 @@ CREATE TABLE IF NOT EXISTS service (
 	deployment_mode TEXT NOT NULL DEFAULT 'custom',
 	template_config TEXT NOT NULL DEFAULT '{}',
 	config_version INTEGER NOT NULL DEFAULT 1,
+	publish_enabled INTEGER NOT NULL DEFAULT 0,
+	publish_container_port INTEGER NOT NULL DEFAULT 0,
+	publish_port INTEGER,
+	publish_require_auth INTEGER NOT NULL DEFAULT 1,
 	created_at INTEGER NOT NULL,
 	updated_at INTEGER NOT NULL
 );
@@ -125,6 +139,10 @@ func migrate(db *sql.DB) error {
 	hasDeploymentMode := false
 	hasTemplateConfig := false
 	hasConfigVersion := false
+	hasPublishEnabled := false
+	hasPublishContainerPort := false
+	hasPublishPort := false
+	hasPublishRequireAuth := false
 	for rows.Next() {
 		var cid int
 		var name, typ string
@@ -153,6 +171,18 @@ func migrate(db *sql.DB) error {
 		}
 		if name == "config_version" {
 			hasConfigVersion = true
+		}
+		if name == "publish_enabled" {
+			hasPublishEnabled = true
+		}
+		if name == "publish_container_port" {
+			hasPublishContainerPort = true
+		}
+		if name == "publish_port" {
+			hasPublishPort = true
+		}
+		if name == "publish_require_auth" {
+			hasPublishRequireAuth = true
 		}
 	}
 	if err := rows.Err(); err != nil {
@@ -193,6 +223,29 @@ func migrate(db *sql.DB) error {
 			return err
 		}
 	}
-	_, err = db.Exec(`CREATE UNIQUE INDEX IF NOT EXISTS service_one_self ON service(is_self) WHERE is_self=1`)
+	if !hasPublishEnabled {
+		if _, err := db.Exec(`ALTER TABLE service ADD COLUMN publish_enabled INTEGER NOT NULL DEFAULT 0`); err != nil {
+			return err
+		}
+	}
+	if !hasPublishContainerPort {
+		if _, err := db.Exec(`ALTER TABLE service ADD COLUMN publish_container_port INTEGER NOT NULL DEFAULT 0`); err != nil {
+			return err
+		}
+	}
+	if !hasPublishPort {
+		if _, err := db.Exec(`ALTER TABLE service ADD COLUMN publish_port INTEGER`); err != nil {
+			return err
+		}
+	}
+	if !hasPublishRequireAuth {
+		if _, err := db.Exec(`ALTER TABLE service ADD COLUMN publish_require_auth INTEGER NOT NULL DEFAULT 1`); err != nil {
+			return err
+		}
+	}
+	if _, err := db.Exec(`CREATE UNIQUE INDEX IF NOT EXISTS service_one_self ON service(is_self) WHERE is_self=1`); err != nil {
+		return err
+	}
+	_, err = db.Exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_service_publish_port ON service(publish_port) WHERE publish_port IS NOT NULL`)
 	return err
 }

@@ -295,3 +295,83 @@ func TestValidateEnvironment(t *testing.T) {
 		})
 	}
 }
+
+func TestLoadPublishConfig(t *testing.T) {
+	t.Run("defaults when unset", func(t *testing.T) {
+		setRequiredEnv(t)
+		cfg, err := Load()
+		if err != nil {
+			t.Fatalf("Load: %v", err)
+		}
+		if cfg.Publish.Enabled() {
+			t.Fatalf("Publish.Enabled() = true, want false")
+		}
+		if cfg.Publish.Bind != "0.0.0.0" || cfg.Publish.Network != "nori-publish" || cfg.Publish.Scheme != "http" {
+			t.Fatalf("unexpected defaults: %+v", cfg.Publish)
+		}
+		if cfg.Publish.Size() != 0 || cfg.Publish.Contains(18000) {
+			t.Fatalf("unexpected disabled pool metrics: %+v", cfg.Publish)
+		}
+	})
+
+	t.Run("single port", func(t *testing.T) {
+		setRequiredEnv(t)
+		t.Setenv("NORI_PUBLISH_PORT_RANGE", "18000")
+		cfg, err := Load()
+		if err != nil {
+			t.Fatalf("Load: %v", err)
+		}
+		if !cfg.Publish.Enabled() || cfg.Publish.RangeStart != 18000 || cfg.Publish.RangeEnd != 18000 || cfg.Publish.Size() != 1 {
+			t.Fatalf("unexpected single-port config: %+v", cfg.Publish)
+		}
+		if !cfg.Publish.Contains(18000) || cfg.Publish.Contains(18001) {
+			t.Fatalf("Contains mismatch for single port: %+v", cfg.Publish)
+		}
+	})
+
+	t.Run("valid range with overrides", func(t *testing.T) {
+		setRequiredEnv(t)
+		t.Setenv("NORI_PUBLISH_PORT_RANGE", "18000-18049")
+		t.Setenv("NORI_PUBLISH_BIND", "127.0.0.1")
+		t.Setenv("NORI_PUBLISH_NETWORK", "custom-net")
+		t.Setenv("NORI_PUBLISH_SCHEME", "https")
+		cfg, err := Load()
+		if err != nil {
+			t.Fatalf("Load: %v", err)
+		}
+		if !cfg.Publish.Enabled() || cfg.Publish.RangeStart != 18000 || cfg.Publish.RangeEnd != 18049 || cfg.Publish.Size() != 50 {
+			t.Fatalf("unexpected range config: %+v", cfg.Publish)
+		}
+		if cfg.Publish.Bind != "127.0.0.1" || cfg.Publish.Network != "custom-net" || cfg.Publish.Scheme != "https" {
+			t.Fatalf("unexpected overrides: %+v", cfg.Publish)
+		}
+	})
+
+	invalidCases := []struct {
+		name string
+		env  map[string]string
+	}{
+		{name: "start below 1024", env: map[string]string{"NORI_PUBLISH_PORT_RANGE": "80-90"}},
+		{name: "start greater than end", env: map[string]string{"NORI_PUBLISH_PORT_RANGE": "18010-18000"}},
+		{name: "end above 65535", env: map[string]string{"NORI_PUBLISH_PORT_RANGE": "65530-65540"}},
+		{name: "size above 256", env: map[string]string{"NORI_PUBLISH_PORT_RANGE": "18000-18256"}},
+		{name: "overlap listen port", env: map[string]string{"NORI_LISTEN": ":8080", "NORI_PUBLISH_PORT_RANGE": "8070-8090"}},
+		{name: "invalid scheme", env: map[string]string{"NORI_PUBLISH_PORT_RANGE": "18000-18009", "NORI_PUBLISH_SCHEME": "ftp"}},
+		{name: "invalid bind ip", env: map[string]string{"NORI_PUBLISH_PORT_RANGE": "18000-18009", "NORI_PUBLISH_BIND": "not-an-ip"}},
+		{name: "invalid network name", env: map[string]string{"NORI_PUBLISH_PORT_RANGE": "18000-18009", "NORI_PUBLISH_NETWORK": "bad/name"}},
+	}
+	for _, tc := range invalidCases {
+		t.Run(tc.name, func(t *testing.T) {
+			setRequiredEnv(t)
+			for k, v := range tc.env {
+				t.Setenv(k, v)
+			}
+			if _, err := Load(); err == nil {
+				t.Fatalf("Load succeeded for %s, want error", tc.name)
+			}
+			if err := ValidateEnvironment(tc.env); err == nil {
+				t.Fatalf("ValidateEnvironment succeeded for %s, want error", tc.name)
+			}
+		})
+	}
+}

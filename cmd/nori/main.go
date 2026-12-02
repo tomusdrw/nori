@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -21,6 +22,7 @@ import (
 	monitorpkg "nori/internal/monitor"
 	"nori/internal/notify"
 	"nori/internal/poller"
+	"nori/internal/publish"
 	"nori/internal/registry"
 	"nori/internal/resources"
 	"nori/internal/scheduler"
@@ -59,6 +61,9 @@ func main() {
 		log.Fatalf("store: %v", err)
 	}
 	defer st.Close()
+	if cfg.Publish.Enabled() {
+		st.SetPublishPool(cfg.Publish.RangeStart, cfg.Publish.RangeEnd)
+	}
 
 	if len(os.Args) > 1 && os.Args[1] == "seed-demo" {
 		if err := seedDemo(context.Background(), st); err != nil {
@@ -97,6 +102,19 @@ func main() {
 		log.Fatalf("auth: %v", err)
 	}
 
+	selfContainer := detectSelfContainer()
+	pubMgr := publish.NewManager(cfg.Publish, st, dk, a, selfContainer)
+	if cfg.Publish.Enabled() {
+		ex.SetPublishNetwork(cfg.Publish.Network)
+		ex.SetOnDeploySuccess(pubMgr.InvalidateTarget)
+	}
+	if err := pubMgr.Bootstrap(context.Background()); err != nil {
+		log.Printf("publish: bootstrap: %v", err)
+	}
+	if err := pubMgr.Reconcile(context.Background()); err != nil {
+		log.Printf("publish: reconcile: %v", err)
+	}
+
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	go pl.Run(ctx)
@@ -108,6 +126,7 @@ func main() {
 	term := terminalsession.New("nori", cfg.TerminalDir)
 	channels := web.Channels{Twilio: cfg.Twilio.Enabled(), Telegram: cfg.Telegram.Enabled()}
 	srv := web.NewServer(st, dk, ex, pl, a, channels, term)
+	srv.SetPublisher(pubMgr)
 	sendAdmin := adminNotifier(cfg, st)
 	var resourceNotify func(context.Context, string, string) error
 	if cfg.Telegram.Enabled() || cfg.Twilio.Enabled() {
@@ -170,6 +189,7 @@ func main() {
 	go func() {
 		defer close(httpDone)
 		_ = httpSrv.Shutdown(shutdown)
+		_ = pubMgr.Shutdown(shutdown)
 	}()
 	if backupDone != nil {
 		recovery, stopRecovery := context.WithTimeout(context.Background(), backup.WriterRecoveryTimeout+30*time.Second)
@@ -285,4 +305,19 @@ func newAdminNotifier(st *store.Store, channels []adminChannel) func(context.Con
 		}
 		return deliveryErr
 	}
+}
+
+func detectSelfContainer() string {
+	if name := strings.TrimSpace(os.Getenv("NORI_SELF_CONTAINER")); name != "" {
+		return name
+	}
+	for _, marker := range []string{"/.dockerenv", "/run/.containerenv"} {
+		if _, err := os.Stat(marker); err == nil {
+			if host, err := os.Hostname(); err == nil {
+				return strings.TrimSpace(host)
+			}
+			break
+		}
+	}
+	return ""
 }

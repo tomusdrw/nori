@@ -119,6 +119,9 @@ templ serviceCards(views []ServiceView, csrf string) {
 						if v.UpdateAvailable {
 							<span class="service-tag update-tag">update available</span>
 						}
+						if v.PublishPort > 0 {
+							<span class="service-tag" title={ "Published port :" + strconv.Itoa(v.PublishPort) + " (" + v.PublishStatus + ")" }>:{ strconv.Itoa(v.PublishPort) }</span>
+						}
 					</div>
 				</div>
 				if !v.ManualScript {

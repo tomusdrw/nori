@@ -21,6 +21,9 @@ type ServiceView struct {
 	UpdateAvailable bool
 	Managed         bool
 	ManualScript    bool
+	PublishPort     int
+	PublishURL      string
+	PublishStatus   string
 }
 
 func repoOf(ref string) string {

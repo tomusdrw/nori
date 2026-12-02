@@ -31,18 +31,21 @@ type mcpID struct {
 	ServiceID int64 `json:"service_id" jsonschema:"Service ID"`
 }
 type mcpCreate struct {
-	IconURL        string          `json:"icon_url,omitempty" jsonschema:"Optional HTTPS image URL for the dashboard service icon. Do not include credentials or secrets."`
-	Group          string          `json:"group,omitempty" jsonschema:"Dashboard group. Reuse a matching group from list_services or supply a new name. Omit or leave blank for Ungrouped."`
-	Description    string          `json:"description,omitempty" jsonschema:"Describe the service purpose and deployment-specific context such as environment, domains, dependencies, persistent storage, and operational notes. Do not include secrets."`
-	Name           string          `json:"name"`
-	WatchedImage   string          `json:"watched_image,omitempty" jsonschema:"Image reference to track. Omit for manual_script. Required for all other deployment modes."`
-	DeployScript   string          `json:"deploy_script,omitempty"`
-	DeploymentMode string          `json:"deployment_mode,omitempty" jsonschema:"custom, manual_script, single_container, or postgres; defaults to custom"`
-	TemplateConfig json.RawMessage `json:"template_config,omitempty" jsonschema:"Required for template modes; structured non-secret deployment configuration"`
-	Policy         string          `json:"policy,omitempty"`
-	CronExpr       string          `json:"cron_expr,omitempty"`
-	HealthURL      string          `json:"health_url,omitempty"`
-	EnvFile        *string         `json:"env_file,omitempty" jsonschema:"Dotenv template: every value must be [REDACTED]; insert values with set_service_secret"`
+	IconURL              string          `json:"icon_url,omitempty" jsonschema:"Optional HTTPS image URL for the dashboard service icon. Do not include credentials or secrets."`
+	Group                string          `json:"group,omitempty" jsonschema:"Dashboard group. Reuse a matching group from list_services or supply a new name. Omit or leave blank for Ungrouped."`
+	Description          string          `json:"description,omitempty" jsonschema:"Describe the service purpose and deployment-specific context such as environment, domains, dependencies, persistent storage, and operational notes. Do not include secrets."`
+	Name                 string          `json:"name"`
+	WatchedImage         string          `json:"watched_image,omitempty" jsonschema:"Image reference to track. Omit for manual_script. Required for all other deployment modes."`
+	DeployScript         string          `json:"deploy_script,omitempty"`
+	DeploymentMode       string          `json:"deployment_mode,omitempty" jsonschema:"custom, manual_script, single_container, or postgres; defaults to custom"`
+	TemplateConfig       json.RawMessage `json:"template_config,omitempty" jsonschema:"Required for template modes; structured non-secret deployment configuration"`
+	Policy               string          `json:"policy,omitempty"`
+	CronExpr             string          `json:"cron_expr,omitempty"`
+	HealthURL            string          `json:"health_url,omitempty"`
+	PublishEnabled       *bool           `json:"publish_enabled,omitempty" jsonschema:"Opt into exposing an HTTP port through Nori's reverse proxy from the configured publish port pool (check availability with get_publish_pool). Custom/manual scripts must attach the container to $NORI_PUBLISH_NETWORK and listen on 0.0.0.0:$NORI_PUBLISH_TARGET_PORT; managed templates attach automatically."`
+	PublishContainerPort *int            `json:"publish_container_port,omitempty" jsonschema:"Container HTTP port (1..65535) to proxy to when publish_enabled is true. For single_container and postgres templates, omitting this defaults to template_config.internal_port."`
+	PublishRequireAuth   *bool           `json:"publish_require_auth,omitempty" jsonschema:"Require Nori admin login on the published port (defaults to true). Set false only if the service handles its own authentication or requires unauthenticated access."`
+	EnvFile              *string         `json:"env_file,omitempty" jsonschema:"Dotenv template: every value must be [REDACTED]; insert values with set_service_secret"`
 }
 type mcpUpdate struct {
 	IconURL               *string          `json:"icon_url,omitempty" jsonschema:"HTTPS image URL for the dashboard service icon. Omit to preserve it or send an empty string to restore the default initial. Do not include credentials or secrets."`
@@ -57,6 +60,9 @@ type mcpUpdate struct {
 	Policy                *string          `json:"policy,omitempty"`
 	CronExpr              *string          `json:"cron_expr,omitempty"`
 	HealthURL             *string          `json:"health_url,omitempty"`
+	PublishEnabled        *bool            `json:"publish_enabled,omitempty" jsonschema:"Opt into exposing an HTTP port through Nori's reverse proxy from the configured publish port pool (check availability with get_publish_pool). Omit to preserve; set false to release the assigned port. Custom/manual scripts must attach to $NORI_PUBLISH_NETWORK and listen on 0.0.0.0:$NORI_PUBLISH_TARGET_PORT; managed templates attach automatically."`
+	PublishContainerPort  *int             `json:"publish_container_port,omitempty" jsonschema:"Container HTTP port (1..65535) to proxy to when publish_enabled is true. Omit to preserve; for templates, 0 defaults to template_config.internal_port."`
+	PublishRequireAuth    *bool            `json:"publish_require_auth,omitempty" jsonschema:"Require Nori admin login on the published port (defaults to true). Omit to preserve; set false only if the service handles its own authentication or requires unauthenticated access."`
 	EnvFile               *string          `json:"env_file,omitempty" jsonschema:"Dotenv template: every value must be [REDACTED]; omitted keys are removed; insert values with set_service_secret"`
 }
 type mcpHistory struct {
@@ -175,14 +181,20 @@ func addNoriTool[I any](s *Server, server *mcp.Server, name, description, scope 
 
 func (s *Server) newMCPHandler() http.Handler {
 	server := mcp.NewServer(&mcp.Implementation{Name: "nori", Version: "1.0.0"}, &mcp.ServerOptions{
-		Instructions: "When creating or updating a service, use its optional description to explain the service's purpose and relevant deployment-specific information, such as its environment, domains, dependencies, persistent storage, and operational notes. Keep it accurate as deployments change, preserve relevant existing context, and never include secrets or credentials. Dashboard groups are for organizing services. Honor the user's group choice. Otherwise use list_services to find established group names and match services that belong to the same application, stack, project, or environment when the relationship is clear. For example, place an application's API and worker together. A shared image or container network alone is insufficient. Reuse the exact existing name where possible. Leave unrelated or ambiguous services in Ungrouped, preserve existing assignments unless a move is intended, and never include secrets in a group name. " + mcpBackupInstructions,
+		Instructions: "When creating or updating a service, use its optional description to explain the service's purpose and relevant deployment-specific information, such as its environment, domains, dependencies, persistent storage, and operational notes. Keep it accurate as deployments change, preserve relevant existing context, and never include secrets or credentials. Dashboard groups are for organizing services. Honor the user's group choice. Otherwise use list_services to find established group names and match services that belong to the same application, stack, project, or environment when the relationship is clear. For example, place an application's API and worker together. A shared image or container network alone is insufficient. Reuse the exact existing name where possible. Leave unrelated or ambiguous services in Ungrouped, preserve existing assignments unless a move is intended, and never include secrets in a group name. For exposing a service's HTTP UI or API through Nori's port pool, call get_publish_pool first to check whether publishing is configured and ports are available; set publish_enabled and publish_container_port on create_service/update_service (publish_require_auth defaults to true). Managed templates join the publish network automatically; custom/manual scripts receive NORI_PUBLISH_NETWORK, NORI_PUBLISH_PORT, and NORI_PUBLISH_TARGET_PORT and should attach the container to $NORI_PUBLISH_NETWORK and listen on 0.0.0.0:$NORI_PUBLISH_TARGET_PORT. " + mcpBackupInstructions,
 	})
 	s.addMCPBackupTools(server)
 	s.addMCPBackupAdministration(server)
 	s.addMCPBackupRecovery(server)
 	s.addMCPServiceDiagnostics(server)
-	addNoriTool(s, server, "list_services", "List service configurations, dashboard group names, and icon URLs without environment values.", mcpauth.ScopeRead, func(ctx context.Context, _ struct{}) (any, error) { return s.store.ListServices(ctx) })
-	addNoriTool(s, server, "get_service", "Get a service configuration, including its dashboard icon URL, and its containers; environment values are redacted except when they are substrings of container IDs, names or digests.", mcpauth.ScopeRead, func(ctx context.Context, in mcpID) (any, error) {
+	addNoriTool(s, server, "get_publish_pool", "Inspect Nori's pre-registered HTTP publish port pool, shared publish network, available capacity, and current per-service port assignments. Services that opt in via publish_enabled receive a persistent HTTP reverse-proxy port routed over the publish network; custom deploy scripts receive NORI_PUBLISH_NETWORK, NORI_PUBLISH_PORT, and NORI_PUBLISH_TARGET_PORT.", mcpauth.ScopeRead, func(ctx context.Context, _ struct{}) (any, error) {
+		if s.publisher == nil {
+			return s.publishPoolSnapshot(ctx), nil
+		}
+		return s.publisher.PoolSnapshot(ctx)
+	})
+	addNoriTool(s, server, "list_services", "List service configurations, dashboard group names, icon URLs, and publish settings without environment values.", mcpauth.ScopeRead, func(ctx context.Context, _ struct{}) (any, error) { return s.store.ListServices(ctx) })
+	addNoriTool(s, server, "get_service", "Get a service configuration, including its dashboard icon URL, publish settings and live publish_status, and its containers; environment values are redacted except when they are substrings of container IDs, names or digests.", mcpauth.ScopeRead, func(ctx context.Context, in mcpID) (any, error) {
 		svc, err := s.mcpService(ctx, in.ServiceID, false)
 		if err != nil {
 			return nil, err
@@ -191,22 +203,43 @@ func (s *Server) newMCPHandler() http.Handler {
 		if err != nil {
 			return nil, err
 		}
-		return map[string]any{"service": svc, "containers": containers}, nil
+		return map[string]any{"service": svc, "containers": containers, "publish_status": s.publishStatus(svc)}, nil
 	})
-	addNoriTool(s, server, "create_service", "Create a Custom-script, manual_script, or structured template service. manual_script runs only when explicitly requested and does not require a watched image. Template configuration never includes environment values. Review backups with get_service_backup_policy after creating a service with persistent data.", mcpauth.ScopeWrite, func(ctx context.Context, in mcpCreate) (any, error) {
+	addNoriTool(s, server, "create_service", "Create a Custom-script, manual_script, or structured template service. manual_script runs only when explicitly requested and does not require a watched image. Template configuration never includes environment values. Optionally opt into Nori's HTTP publish port pool via publish_enabled and publish_container_port (see get_publish_pool). Review backups with get_service_backup_policy after creating a service with persistent data.", mcpauth.ScopeWrite, func(ctx context.Context, in mcpCreate) (any, error) {
 		if in.Policy == "" {
 			in.Policy = string(store.PolicyManual)
 		}
-		svc := &store.Service{Name: in.Name, Description: in.Description, IconURL: in.IconURL, Group: in.Group, WatchedImage: in.WatchedImage, DeployScript: in.DeployScript, Policy: store.Policy(in.Policy), CronExpr: in.CronExpr, HealthURL: in.HealthURL}
+		requireAuth := true
+		if in.PublishRequireAuth != nil {
+			requireAuth = *in.PublishRequireAuth
+		}
+		publishEnabled := in.PublishEnabled != nil && *in.PublishEnabled
+		publishContainerPort := 0
+		if in.PublishContainerPort != nil {
+			publishContainerPort = *in.PublishContainerPort
+		}
+		svc := &store.Service{
+			Name: in.Name, Description: in.Description, IconURL: in.IconURL, Group: in.Group,
+			WatchedImage: in.WatchedImage, DeployScript: in.DeployScript, Policy: store.Policy(in.Policy),
+			CronExpr: in.CronExpr, HealthURL: in.HealthURL,
+			PublishEnabled: publishEnabled, PublishContainerPort: publishContainerPort, PublishRequireAuth: requireAuth,
+		}
 		if err := setMCPDeploymentTemplate(svc, in.DeploymentMode, in.TemplateConfig); err != nil {
+			return nil, err
+		}
+		if err := normalizeServicePublishConfig(svc); err != nil {
 			return nil, err
 		}
 		if err := validateMCPService(ctx, svc, in.EnvFile); err != nil {
 			return nil, err
 		}
 		if err := s.store.SaveServiceConfigTemplate(ctx, svc, in.EnvFile, nil); err != nil {
+			if errors.Is(err, store.ErrPublishPoolDisabled) || errors.Is(err, store.ErrPublishPoolExhausted) {
+				return nil, err
+			}
 			return nil, errors.New("could not create service; check that its name is unique")
 		}
+		s.reconcilePublish(ctx)
 		return svc, nil
 	})
 	addNoriTool(s, server, "update_service", "Update supplied service fields. Names are immutable and omitted fields are preserved. Selecting manual_script sets the policy to manual and clears the watched image and schedule. Review the backup policy when persistent storage changes.", mcpauth.ScopeWrite, func(ctx context.Context, in mcpUpdate) (any, error) {
@@ -255,6 +288,15 @@ func (s *Server) newMCPHandler() http.Handler {
 		if in.HealthURL != nil {
 			svc.HealthURL = *in.HealthURL
 		}
+		if in.PublishEnabled != nil {
+			svc.PublishEnabled = *in.PublishEnabled
+		}
+		if in.PublishContainerPort != nil {
+			svc.PublishContainerPort = *in.PublishContainerPort
+		}
+		if in.PublishRequireAuth != nil {
+			svc.PublishRequireAuth = *in.PublishRequireAuth
+		}
 		if _, err := s.saveOrdinaryService(ctx, ordinaryWrite{Service: svc, Previous: expected, Environment: in.EnvFile, EnvironmentMode: templateEnvironment}); err != nil {
 			if errors.Is(err, store.ErrServiceConflict) {
 				return nil, errors.New("configuration changed; read it again and retry")
@@ -265,9 +307,12 @@ func (s *Server) newMCPHandler() http.Handler {
 			if errors.Is(err, errServiceIconURL) {
 				return nil, errServiceIconURL
 			}
+			if errors.Is(err, store.ErrPublishPoolDisabled) || errors.Is(err, store.ErrPublishPoolExhausted) {
+				return nil, err
+			}
 			var validationErr *ordinaryValidationError
 			if errors.As(err, &validationErr) {
-				return nil, errors.New("invalid service configuration; check the image, policy, schedule, script, health URL, and environment format")
+				return nil, errors.New("invalid service configuration; check the image, policy, schedule, script, health URL, publish settings, and environment format")
 			}
 			return nil, errors.New("could not update service")
 		}
@@ -321,6 +366,9 @@ func (s *Server) newMCPHandler() http.Handler {
 			switch action {
 			case "delete":
 				err = s.store.DeleteService(ctx, svc.ID)
+				if err == nil {
+					s.reconcilePublish(ctx)
+				}
 			case "start":
 				err = s.docker.StartByService(ctx, svc.Name)
 			case "stop":

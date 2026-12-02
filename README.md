@@ -194,6 +194,50 @@ The image ships `bash`, `tmux`, and the `docker` CLI so your deploy scripts,
 launcher, and browser terminal can call Docker against the host daemon through
 the mounted socket.
 
+### Port-based HTTP service publishing
+
+When running on a LAN or Tailscale IP without subdomain DNS, Nori can pre-register
+a pool of host TCP ports and reverse-proxy opted-in services through them over a
+shared Docker bridge network (`nori-publish` by default). Pass `--publish-ports`
+to the launcher to reserve a port range on the Nori container:
+
+```bash
+docker run --rm -it \
+  -v /var/run/docker.sock:/var/run/docker.sock \
+  -v nori-config:/config \
+  "$IMAGE" up \
+  --image "$IMAGE" \
+  --publish-ports 18000-18049
+```
+
+You can restrict host exposure to a specific interface IP with
+`--publish-ports 100.64.0.10:18000-18049`, customize the bridge network with
+`--publish-network`, or disable the pool later with `--clear-publish-ports`.
+The range and network are persisted in `run.json` and `nori.env` and survive
+self-updates (`NORI_PUBLISH_PORT_RANGE` and `NORI_PUBLISH_NETWORK` are
+launcher-managed and cannot be edited through the self-service env editor).
+
+Services opt in individually through the **Published HTTP port** section of the
+service form (or the `publish_enabled` / `publish_container_port` /
+`publish_require_auth` MCP fields):
+
+- Nori assigns the lowest unused port from the pool transactionally and keeps it
+  stable across redeploys until publishing is disabled or the service is deleted.
+- Managed templates (`single_container` and `postgres`) attach to
+  `NORI_PUBLISH_NETWORK` automatically and default `publish_container_port` to
+  `internal_port`.
+- Custom and manual scripts receive `NORI_PUBLISH_NETWORK`, `NORI_PUBLISH_PORT`,
+  and `NORI_PUBLISH_TARGET_PORT` in their environment; attach the service
+  container with `--network "$NORI_PUBLISH_NETWORK"` and listen on
+  `0.0.0.0:$NORI_PUBLISH_TARGET_PORT`.
+- Published ports require Nori administrator login by default (sharing the admin
+  session on the same scheme, or minting a publish-only `nori_publish_session`
+  cookie on plain HTTP that cannot access Nori's admin UI, API, or MCP). Nori
+  unconditionally scrubs `nori_session`, `nori_csrf`, and `nori_publish_session`
+  from inbound `Cookie` headers and upstream `Set-Cookie` responses even when
+  `publish_require_auth` is turned off. Set `NORI_PUBLISH_SCHEME=https` when
+  serving published ports behind a TLS terminator.
+
 ### Existing installations
 
 Nori only reads `NORI_*` configuration, the `nori.env` launcher-environment
@@ -748,11 +792,17 @@ For implementation boundaries, regression tests and proposed follow-ups, see
 | `NORI_TWILIO_TO` | no | Recipient number (E.164). Partial config is an error. |
 | `NORI_TELEGRAM_BOT_TOKEN` | no | Bot API token from [@BotFather](https://t.me/BotFather). Set both `NORI_TELEGRAM_*` to enable Telegram notifications. |
 | `NORI_TELEGRAM_CHAT_ID` | no | Target chat, group, or channel ID. Partial config is an error. |
+| `NORI_PUBLISH_PORT_RANGE` | no | Pre-registered host port pool for HTTP service publishing, e.g. `18000-18049` (max 100 ports). Disabled when unset. |
+| `NORI_PUBLISH_BIND` | no | Listen interface inside Nori for published ports (default `0.0.0.0`). |
+| `NORI_PUBLISH_NETWORK` | no | Shared non-internal Docker bridge network for published services (default `nori-publish`). |
+| `NORI_PUBLISH_SCHEME` | no | URL scheme (`http` or `https`, default `http`) used for published links, `X-Forwarded-Proto`, and `Secure` publish cookies. |
 
 When started by the launcher, `NORI_KEY`, `NORI_SESSION_KEY`, and
 `NORI_ADMIN_HASH` are generated once and read from `/config/nori.env`.
 The launcher also sets `NORI_CONFIG_VOLUME`, `NORI_SELF_CONTAINER`,
-and `NORI_SELF_IMAGE`; do not set only some of these manually.
+`NORI_SELF_IMAGE`, and (when `--publish-ports` is used)
+`NORI_PUBLISH_PORT_RANGE` and `NORI_PUBLISH_NETWORK`; do not set only some of
+these manually.
 
 ## Self-updates
 
@@ -764,12 +814,13 @@ new instance starts and verifies its own digest.
 
 The service's **Configure** page also exposes the editable portion of
 `/config/nori.env`. Launcher-managed values — `NORI_KEY`,
-`NORI_SESSION_KEY`, `NORI_ADMIN_HASH`, and the self-identity variables
-— are hidden, rejected if submitted, and preserved when the editable values are
-saved. Other launcher environment values can be added, changed, or removed
-using Docker env-file syntax. Save the configuration and then use
-**Re-deploy** on the service page to restart Nori at the current image digest
-with the new environment.
+`NORI_SESSION_KEY`, `NORI_ADMIN_HASH`, the self-identity variables, and the
+launcher-managed publish pool keys (`NORI_PUBLISH_PORT_RANGE`,
+`NORI_PUBLISH_NETWORK`) — are hidden, rejected if submitted, and preserved when
+the editable values are saved. Other launcher environment values can be added,
+changed, or removed using Docker env-file syntax. Save the configuration and
+then use **Re-deploy** on the service page to restart Nori at the current image
+digest with the new environment.
 
 Deploying this service deliberately interrupts the browser connection, including
 any browser terminal session. Wait for Nori to return at the same address,

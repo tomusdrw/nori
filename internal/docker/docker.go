@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"maps"
 	"strconv"
 	"strings"
 	"time"
@@ -31,6 +32,10 @@ type Container struct {
 	// intentionally distinct from the container creation timestamp: a
 	// restarted container should report its current uptime.
 	StartedAt time.Time
+	// Labels holds the container's Docker labels.
+	Labels map[string]string
+	// NetworkIPs maps Docker network name to the container's IP address on that network.
+	NetworkIPs map[string]string
 }
 
 // DigestForImage returns the digest for the container that runs the same
@@ -63,6 +68,8 @@ type Client interface {
 	Logs(ctx context.Context, containerID string, tail int) (io.ReadCloser, error)
 	StartByService(ctx context.Context, service string) error
 	StopByService(ctx context.Context, service string) error
+	ConnectSelfToNetwork(ctx context.Context, selfContainer, networkName string) error
+	SelfNetworks(ctx context.Context, selfContainer string) ([]string, error)
 	ManagedClient
 }
 
@@ -101,17 +108,37 @@ func (r *realClient) ListByService(ctx context.Context, service string) ([]Conta
 		startedAt := time.Time{}
 		health := ""
 		exitCode := 0
-		if inspect, err := r.cli.ContainerInspect(ctx, c.ID); err == nil && inspect.State != nil {
-			// StartedAt is a RFC3339Nano string in container state
-			startedAt, _ = time.Parse(time.RFC3339Nano, inspect.State.StartedAt)
-			// Health data (optional, may be nil depending on Docker version)
-			if inspect.State.Health != nil {
-				health = inspect.State.Health.Status
+		var labels map[string]string
+		var networkIPs map[string]string
+		if inspect, err := r.cli.ContainerInspect(ctx, c.ID); err == nil {
+			if inspect.State != nil {
+				// StartedAt is a RFC3339Nano string in container state
+				startedAt, _ = time.Parse(time.RFC3339Nano, inspect.State.StartedAt)
+				// Health data (optional, may be nil depending on Docker version)
+				if inspect.State.Health != nil {
+					health = inspect.State.Health.Status
+				}
+				// Exit code (0 when still running; non-zero on termination / crash)
+				exitCode = int(inspect.State.ExitCode)
 			}
-			// Exit code (0 when still running; non-zero on termination / crash)
-			exitCode = int(inspect.State.ExitCode)
+			if inspect.Config != nil && len(inspect.Config.Labels) > 0 {
+				labels = maps.Clone(inspect.Config.Labels)
+			}
+			if inspect.NetworkSettings != nil && len(inspect.NetworkSettings.Networks) > 0 {
+				networkIPs = make(map[string]string, len(inspect.NetworkSettings.Networks))
+				for netName, ep := range inspect.NetworkSettings.Networks {
+					if ep == nil {
+						continue
+					}
+					if ep.IPAddress != "" {
+						networkIPs[netName] = ep.IPAddress
+					} else if ep.GlobalIPv6Address != "" {
+						networkIPs[netName] = ep.GlobalIPv6Address
+					}
+				}
+			}
 		}
-		out = append(out, Container{ID: c.ID, Name: name, Image: c.Image, Digest: digest, State: c.State, Health: health, ExitCode: exitCode, StartedAt: startedAt})
+		out = append(out, Container{ID: c.ID, Name: name, Image: c.Image, Digest: digest, State: c.State, Health: health, ExitCode: exitCode, StartedAt: startedAt, Labels: labels, NetworkIPs: networkIPs})
 	}
 	return out, nil
 }

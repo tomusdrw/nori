@@ -122,6 +122,7 @@ type Plan struct {
 	Volumes         []Resource
 	ExternalNetwork string
 	Proxy           *ProxyConfig
+	Published       bool
 	Health          HealthCheck
 	Actions         []Action
 }
@@ -463,20 +464,43 @@ check_owned_container() {
 		script.WriteString(fmt.Sprintf("db_deadline=$((SECONDS+%d))\ndb_ready=0\nwhile [ \"$SECONDS\" -lt \"$db_deadline\" ]; do\n  if timeout 1s docker exec %s sh -ec %s; then db_ready=1; break; fi\n  sleep 1\ndone\nif [ \"$db_ready\" -ne 1 ]; then echo 'PostgreSQL readiness check failed before application promotion' >&2; exit 1; fi\n", p.Postgres.ReadyTimeoutSeconds, shellQuote(p.Database.Name), shellQuote(probeCommand)))
 	}
 	script.WriteString(fmt.Sprintf("if docker container inspect %q >/dev/null 2>&1; then check_owned_container %s; docker rm -f %q >/dev/null 2>&1; fi\n", p.AppCandidate.Name, shellQuote(p.AppCandidate.Name), p.AppCandidate.Name))
-	script.WriteString(fmt.Sprintf("docker run -d --name %q --label nori.service=\"$SERVICE\" --label nori.template=1 --label nori.service-id=%d --label nori.role=candidate --restart %q --env-file \"$ENV_FILE\"", p.AppCandidate.Name, p.ServiceID, p.AppCandidate.RestartPolicy))
-	if p.Proxy != nil {
-		script.WriteString(fmt.Sprintf(" --env VIRTUAL_HOST=%s --env VIRTUAL_PORT=%d", shellQuote(p.Proxy.Domain), p.Proxy.Port))
+	if p.Published {
+		script.WriteString(fmt.Sprintf("docker create --name %q --label nori.service=\"$SERVICE\" --label nori.template=1 --label nori.service-id=%d --label nori.role=candidate --restart %q --env-file \"$ENV_FILE\"", p.AppCandidate.Name, p.ServiceID, p.AppCandidate.RestartPolicy))
+		if p.Proxy != nil {
+			script.WriteString(fmt.Sprintf(" --env VIRTUAL_HOST=%s --env VIRTUAL_PORT=%d", shellQuote(p.Proxy.Domain), p.Proxy.Port))
+		}
+		for _, mount := range p.AppCandidate.Mounts {
+			script.WriteString(fmt.Sprintf(" --mount type=volume,src=%q,dst=%q", fmt.Sprintf("nori-%d-volume-%s", p.ServiceID, mount.Name), mount.Target))
+		}
+		if len(p.AppCandidate.Networks) > 0 {
+			script.WriteString(fmt.Sprintf(" --network %q", p.AppCandidate.Networks[0]))
+		} else {
+			script.WriteString(` ${NORI_PUBLISH_NETWORK:+--network "$NORI_PUBLISH_NETWORK"}`)
+		}
+		script.WriteString(" \"$TARGET_IMAGE\" >/dev/null\n")
+		for _, extraNet := range p.AppCandidate.Networks[min(1, len(p.AppCandidate.Networks)):] {
+			script.WriteString(fmt.Sprintf("docker network connect %q %q\n", extraNet, p.AppCandidate.Name))
+		}
+		if len(p.AppCandidate.Networks) > 0 {
+			script.WriteString(fmt.Sprintf("if [ -n \"${NORI_PUBLISH_NETWORK:-}\" ]; then docker network connect \"$NORI_PUBLISH_NETWORK\" %q; fi\n", p.AppCandidate.Name))
+		}
+		script.WriteString(fmt.Sprintf("docker start %q >/dev/null\n", p.AppCandidate.Name))
+	} else {
+		script.WriteString(fmt.Sprintf("docker run -d --name %q --label nori.service=\"$SERVICE\" --label nori.template=1 --label nori.service-id=%d --label nori.role=candidate --restart %q --env-file \"$ENV_FILE\"", p.AppCandidate.Name, p.ServiceID, p.AppCandidate.RestartPolicy))
+		if p.Proxy != nil {
+			script.WriteString(fmt.Sprintf(" --env VIRTUAL_HOST=%s --env VIRTUAL_PORT=%d", shellQuote(p.Proxy.Domain), p.Proxy.Port))
+		}
+		for _, mount := range p.AppCandidate.Mounts {
+			script.WriteString(fmt.Sprintf(" --mount type=volume,src=%q,dst=%q", fmt.Sprintf("nori-%d-volume-%s", p.ServiceID, mount.Name), mount.Target))
+		}
+		for _, network := range p.AppCandidate.Networks {
+			script.WriteString(fmt.Sprintf(" --network %q", network))
+		}
+		if p.Proxy == nil && p.ExternalNetwork == "" {
+			script.WriteString(fmt.Sprintf(" -p %d:%d", p.InternalPort, p.InternalPort))
+		}
+		script.WriteString(" \"$TARGET_IMAGE\"\n")
 	}
-	for _, mount := range p.AppCandidate.Mounts {
-		script.WriteString(fmt.Sprintf(" --mount type=volume,src=%q,dst=%q", fmt.Sprintf("nori-%d-volume-%s", p.ServiceID, mount.Name), mount.Target))
-	}
-	for _, network := range p.AppCandidate.Networks {
-		script.WriteString(fmt.Sprintf(" --network %q", network))
-	}
-	if p.Proxy == nil && p.ExternalNetwork == "" {
-		script.WriteString(fmt.Sprintf(" -p %d:%d", p.InternalPort, p.InternalPort))
-	}
-	script.WriteString(" \"$TARGET_IMAGE\"\n")
 	script.WriteString(fmt.Sprintf("health_deadline=$((SECONDS+%d))\nhealth_ok=0\nwhile [ \"$SECONDS\" -lt \"$health_deadline\" ]; do\n", p.Health.TimeoutSeconds))
 	if p.Health.URL != "" {
 		script.WriteString(fmt.Sprintf("  if curl --fail --silent --show-error --max-time 1 %s >/dev/null; then health_ok=1; break; fi\n", shellQuote(p.Health.URL)))
