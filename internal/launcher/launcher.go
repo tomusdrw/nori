@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -37,7 +38,10 @@ const (
 	serviceLabel        = "nori.service"
 )
 
-var validEnvironmentName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+var (
+	validEnvironmentName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+	validNetworkName     = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,62}$`)
+)
 
 // RunSpec is the launcher-owned, persistent description of the nori
 // container. The corresponding dotenv file contains the application config
@@ -46,6 +50,8 @@ type RunSpec struct {
 	Image               string            `json:"image"`
 	ContainerName       string            `json:"container_name"`
 	Ports               []string          `json:"ports"`
+	PublishPortMapping  string            `json:"publish_port_mapping,omitempty"`
+	PublishNetwork      string            `json:"publish_network,omitempty"`
 	Volumes             []string          `json:"volumes"`
 	Labels              map[string]string `json:"labels"`
 	Restart             string            `json:"restart"`
@@ -64,6 +70,9 @@ type UpOptions struct {
 	DataVolume        string
 	Ports             []string
 	NoPort            bool
+	PublishPorts      string
+	ClearPublishPorts bool
+	PublishNetwork    string
 	Network           string
 	Volumes           []string
 	Environment       []string
@@ -353,10 +362,27 @@ func (l *Launcher) bootstrap(opts UpOptions) (RunSpec, error) {
 	if err != nil {
 		return RunSpec{}, fmt.Errorf("NORI_SESSION_KEY: %w", err)
 	}
+	if opts.ClearPublishPorts && opts.PublishPorts != "" {
+		return RunSpec{}, errors.New("--clear-publish-ports cannot be combined with --publish-ports")
+	}
+	var publishMapping, publishRange, publishNetwork string
+	if opts.PublishPorts != "" {
+		var err error
+		publishMapping, publishRange, err = parsePublishPortsOption(opts.PublishPorts)
+		if err != nil {
+			return RunSpec{}, err
+		}
+		publishNetwork, err = resolvePublishNetwork(opts.PublishNetwork)
+		if err != nil {
+			return RunSpec{}, err
+		}
+	}
 	spec := RunSpec{
-		Image:         opts.Image,
-		ContainerName: opts.ContainerName,
-		Ports:         append([]string(nil), opts.Ports...),
+		Image:              opts.Image,
+		ContainerName:      opts.ContainerName,
+		Ports:              append([]string(nil), opts.Ports...),
+		PublishPortMapping: publishMapping,
+		PublishNetwork:     publishNetwork,
 		Volumes: appendVolumes([]string{
 			"/var/run/docker.sock:/var/run/docker.sock",
 			opts.DataVolume + ":/data",
@@ -383,6 +409,12 @@ func (l *Launcher) bootstrap(opts UpOptions) (RunSpec, error) {
 		"NORI_LISTEN":        ":8080",
 		"NORI_POLL_INTERVAL": "60s",
 	}
+	if publishRange != "" {
+		values["NORI_PUBLISH_PORT_RANGE"] = publishRange
+		if publishNetwork != "" && publishNetwork != config.DefaultPublishNetwork {
+			values["NORI_PUBLISH_NETWORK"] = publishNetwork
+		}
+	}
 	if err := mergeEnvironment(values, opts.Environment); err != nil {
 		return RunSpec{}, err
 	}
@@ -400,15 +432,41 @@ func (l *Launcher) bootstrap(opts UpOptions) (RunSpec, error) {
 }
 
 func (l *Launcher) runContainer(ctx context.Context, spec RunSpec, image string, environment ...string) error {
-	args := []string{"run", "-d", "--name", spec.ContainerName, "--restart", spec.Restart, "--stop-timeout", "645", "--env-file", l.envPath()}
+	publishNetwork := spec.PublishNetwork
+	if spec.PublishPortMapping != "" && publishNetwork == "" {
+		publishNetwork = config.DefaultPublishNetwork
+	}
+	if spec.PublishPortMapping != "" {
+		if _, err := l.runner().Output(ctx, "docker", "network", "inspect", publishNetwork); err != nil {
+			if err := l.runner().Run(ctx, "docker", "network", "create", "--label", "nori.managed=true", "--label", "nori.role=publish", publishNetwork); err != nil {
+				return fmt.Errorf("create publish network %s: %w", publishNetwork, err)
+			}
+		}
+	}
+
+	needSeparateConnect := spec.PublishPortMapping != "" && spec.Network != "" && spec.Network != publishNetwork
+	verb := "run"
+	baseFlags := []string{"-d"}
+	if needSeparateConnect {
+		verb = "create"
+		baseFlags = nil
+	}
+
+	args := append([]string{verb}, baseFlags...)
+	args = append(args, "--name", spec.ContainerName, "--restart", spec.Restart, "--stop-timeout", "645", "--env-file", l.envPath())
 	for _, port := range spec.Ports {
 		args = append(args, "-p", port)
+	}
+	if spec.PublishPortMapping != "" {
+		args = append(args, "-p", spec.PublishPortMapping)
 	}
 	for _, volume := range spec.Volumes {
 		args = append(args, "-v", volume)
 	}
 	if spec.Network != "" {
 		args = append(args, "--network", spec.Network)
+	} else if spec.PublishPortMapping != "" {
+		args = append(args, "--network", publishNetwork)
 	}
 	keys := make([]string, 0, len(spec.Labels))
 	for key := range spec.Labels {
@@ -429,6 +487,16 @@ func (l *Launcher) runContainer(ctx context.Context, spec RunSpec, image string,
 	args = append(args, image)
 	if err := l.runner().Run(ctx, "docker", args...); err != nil {
 		return fmt.Errorf("start %s: %w", spec.ContainerName, err)
+	}
+	if needSeparateConnect {
+		if err := l.runner().Run(ctx, "docker", "network", "connect", publishNetwork, spec.ContainerName); err != nil {
+			_ = l.runner().Run(context.Background(), "docker", "rm", "-f", spec.ContainerName)
+			return fmt.Errorf("connect %s to %s: %w", spec.ContainerName, publishNetwork, err)
+		}
+		if err := l.runner().Run(ctx, "docker", "start", spec.ContainerName); err != nil {
+			_ = l.runner().Run(context.Background(), "docker", "rm", "-f", spec.ContainerName)
+			return fmt.Errorf("start %s: %w", spec.ContainerName, err)
+		}
 	}
 	return nil
 }
@@ -486,7 +554,62 @@ func validateSpec(spec RunSpec) error {
 	if spec.Labels[serviceLabel] != "nori" {
 		return errors.New("launcher run spec must label nori.service=nori")
 	}
+	if spec.PublishPortMapping != "" && strings.EqualFold(strings.TrimSpace(spec.Network), "host") {
+		return errors.New("--publish-ports cannot be combined with --network host")
+	}
+	if spec.PublishNetwork != "" && !validNetworkName.MatchString(spec.PublishNetwork) {
+		return fmt.Errorf("invalid publish network name %q", spec.PublishNetwork)
+	}
 	return nil
+}
+
+func parsePublishPortsOption(raw string) (mapping string, portRange string, err error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return "", "", errors.New("publish ports value cannot be empty")
+	}
+	var hostIP string
+	rangePart := raw
+	if idx := strings.LastIndex(raw, ":"); idx >= 0 {
+		hostIP = strings.TrimSpace(raw[:idx])
+		rangePart = strings.TrimSpace(raw[idx+1:])
+		if strings.HasPrefix(hostIP, "[") && strings.HasSuffix(hostIP, "]") {
+			hostIP = hostIP[1 : len(hostIP)-1]
+		}
+		if net.ParseIP(hostIP) == nil {
+			return "", "", fmt.Errorf("invalid publish bind IP %q in %q", hostIP, raw)
+		}
+	}
+	start, end, err := config.ParsePublishPortRange(rangePart)
+	if err != nil {
+		return "", "", err
+	}
+	if start == end {
+		portRange = fmt.Sprintf("%d", start)
+	} else {
+		portRange = fmt.Sprintf("%d-%d", start, end)
+	}
+	if hostIP != "" {
+		if strings.Contains(hostIP, ":") {
+			mapping = fmt.Sprintf("[%s]:%s:%s", hostIP, portRange, portRange)
+		} else {
+			mapping = fmt.Sprintf("%s:%s:%s", hostIP, portRange, portRange)
+		}
+	} else {
+		mapping = fmt.Sprintf("%s:%s", portRange, portRange)
+	}
+	return mapping, portRange, nil
+}
+
+func resolvePublishNetwork(raw string) (string, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return config.DefaultPublishNetwork, nil
+	}
+	if !validNetworkName.MatchString(raw) {
+		return "", fmt.Errorf("invalid publish network name %q", raw)
+	}
+	return raw, nil
 }
 
 // applyOverrides updates only explicit first-class configuration flags. It is
@@ -496,7 +619,12 @@ func (l *Launcher) applyOverrides(spec *RunSpec, opts UpOptions) error {
 	if opts.NoPort && len(opts.Ports) > 0 {
 		return errors.New("--no-port cannot be combined with --port")
 	}
+	if opts.ClearPublishPorts && opts.PublishPorts != "" {
+		return errors.New("--clear-publish-ports cannot be combined with --publish-ports")
+	}
 	changed := false
+	envUpdates := map[string]string{}
+	envDeletes := []string{}
 	if opts.NoPort {
 		spec.Ports = nil
 		changed = true
@@ -506,6 +634,46 @@ func (l *Launcher) applyOverrides(spec *RunSpec, opts UpOptions) error {
 	}
 	if opts.Network != "" {
 		spec.Network = opts.Network
+		changed = true
+	}
+	if opts.ClearPublishPorts {
+		spec.PublishPortMapping = ""
+		spec.PublishNetwork = ""
+		envDeletes = append(envDeletes, "NORI_PUBLISH_PORT_RANGE", "NORI_PUBLISH_NETWORK")
+		changed = true
+	} else if opts.PublishPorts != "" {
+		mapping, portRange, err := parsePublishPortsOption(opts.PublishPorts)
+		if err != nil {
+			return err
+		}
+		network := opts.PublishNetwork
+		if network == "" {
+			network = spec.PublishNetwork
+		}
+		network, err = resolvePublishNetwork(network)
+		if err != nil {
+			return err
+		}
+		spec.PublishPortMapping = mapping
+		spec.PublishNetwork = network
+		envUpdates["NORI_PUBLISH_PORT_RANGE"] = portRange
+		if network != config.DefaultPublishNetwork {
+			envUpdates["NORI_PUBLISH_NETWORK"] = network
+		} else {
+			envDeletes = append(envDeletes, "NORI_PUBLISH_NETWORK")
+		}
+		changed = true
+	} else if opts.PublishNetwork != "" && spec.PublishPortMapping != "" {
+		network, err := resolvePublishNetwork(opts.PublishNetwork)
+		if err != nil {
+			return err
+		}
+		spec.PublishNetwork = network
+		if network != config.DefaultPublishNetwork {
+			envUpdates["NORI_PUBLISH_NETWORK"] = network
+		} else {
+			envDeletes = append(envDeletes, "NORI_PUBLISH_NETWORK")
+		}
 		changed = true
 	}
 	if len(opts.Volumes) > 0 {
@@ -518,8 +686,11 @@ func (l *Launcher) applyOverrides(spec *RunSpec, opts UpOptions) error {
 			changed = true
 		}
 	}
-	if len(opts.Environment) > 0 {
-		if err := l.mergeEnvironment(opts.Environment); err != nil {
+	if err := validateSpec(*spec); err != nil {
+		return err
+	}
+	if len(opts.Environment) > 0 || len(envUpdates) > 0 || len(envDeletes) > 0 {
+		if err := l.updateEnvironment(opts.Environment, envUpdates, envDeletes); err != nil {
 			return err
 		}
 	}
@@ -529,6 +700,27 @@ func (l *Launcher) applyOverrides(spec *RunSpec, opts UpOptions) error {
 		}
 	}
 	return nil
+}
+
+func (l *Launcher) updateEnvironment(entries []string, set map[string]string, remove []string) error {
+	values, err := l.loadEnvironment()
+	if err != nil {
+		return err
+	}
+	for _, key := range remove {
+		delete(values, key)
+	}
+	for key, val := range set {
+		values[key] = val
+	}
+	if err := mergeEnvironment(values, entries); err != nil {
+		return err
+	}
+	encoded, err := marshalEnvironment(values)
+	if err != nil {
+		return fmt.Errorf("encode launcher environment: %w", err)
+	}
+	return writeAtomic(l.envPath(), encoded, 0o600)
 }
 
 func (l *Launcher) mergeEnvironment(entries []string) error {

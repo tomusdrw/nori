@@ -49,6 +49,9 @@ func runUp(ctx context.Context, l *launcher.Launcher, args []string) error {
 	containerName := fs.String("container-name", envOr("NORI_SELF_CONTAINER", launcher.DefaultContainer), "nori container name")
 	dataVolume := fs.String("data-volume", envOr("NORI_DATA_VOLUME", launcher.DefaultDataVolume), "external Docker volume mounted at /data")
 	noPort := fs.Bool("no-port", false, "do not publish a host port (for reverse proxies)")
+	publishPorts := fs.String("publish-ports", "", "pre-registered host port pool for service publishing ([host_ip:]start-end)")
+	clearPublishPorts := fs.Bool("clear-publish-ports", false, "remove the pre-registered publish port pool")
+	publishNetwork := fs.String("publish-network", "", "shared bridge network for published services (default nori-publish)")
 	network := fs.String("network", "", "Docker network for the nori container")
 	encryptionKey := fs.String("key", os.Getenv("NORI_KEY"), "existing base64 encryption key (migration only)")
 	sessionKey := fs.String("session-key", os.Getenv("NORI_SESSION_KEY"), "existing base64 session key (migration only)")
@@ -77,6 +80,9 @@ func runUp(ctx context.Context, l *launcher.Launcher, args []string) error {
 		DataVolume:        *dataVolume,
 		Ports:             ports,
 		NoPort:            *noPort,
+		PublishPorts:      *publishPorts,
+		ClearPublishPorts: *clearPublishPorts,
+		PublishNetwork:    *publishNetwork,
 		Network:           *network,
 		Volumes:           volumes,
 		Environment:       environment,
