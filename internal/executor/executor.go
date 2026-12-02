@@ -82,13 +82,15 @@ func (OSRunner) Run(ctx context.Context, script string, env []string, stdout, st
 }
 
 type Executor struct {
-	store    *store.Store
-	runner   CommandRunner
-	latest   LatestDigestFunc
-	cooldown time.Duration
-	notify   notify.Notifier
-	botName  string
-	managed  docker.ManagedClient
+	store           *store.Store
+	runner          CommandRunner
+	latest          LatestDigestFunc
+	cooldown        time.Duration
+	notify          notify.Notifier
+	botName         string
+	managed         docker.ManagedClient
+	publishNetwork  string
+	onDeploySuccess func(string)
 
 	locks       sync.Map // service ID -> *sync.Mutex
 	inFlight    sync.Map // service ID -> struct{} for deployments and backups
@@ -135,6 +137,18 @@ func (e *Executor) SetBotName(name string) {
 // existing isolated Bash path.
 func (e *Executor) SetDocker(dk docker.ManagedClient) {
 	e.managed = dk
+}
+
+// SetPublishNetwork configures the shared Docker/Podman bridge network injected
+// into custom deploy scripts and attached to published template app containers.
+func (e *Executor) SetPublishNetwork(name string) {
+	e.publishNetwork = name
+}
+
+// SetOnDeploySuccess installs an optional callback invoked after a service
+// deployment succeeds (for example, to invalidate cached proxy targets).
+func (e *Executor) SetOnDeploySuccess(fn func(serviceName string)) {
+	e.onDeploySuccess = fn
 }
 
 func (e *Executor) Deploy(ctx context.Context, serviceID int64, trigger string) (int64, error) {
@@ -283,6 +297,9 @@ func (e *Executor) runDeploy(svc *store.Service, deploy *store.Deployment, env [
 	}
 	log.Printf("deploy: %s %q succeeded (id=%d)", deploy.Trigger, svc.Name, deploy.ID)
 	e.finish(ctx, deploy, store.DeploySuccess, "")
+	if e.onDeploySuccess != nil {
+		e.onDeploySuccess(svc.Name)
+	}
 	e.alertSuccess(svc, deploy)
 }
 
@@ -340,6 +357,15 @@ func (e *Executor) runTemplateDeploy(ctx context.Context, svc *store.Service, pl
 	if err != nil {
 		return err
 	}
+	noriPublished := svc.PublishEnabled && e.publishNetwork != ""
+	if noriPublished {
+		if err := dk.EnsurePublishNetwork(ctx, e.publishNetwork); err != nil {
+			return fmt.Errorf("ensure publish network %q: %w", e.publishNetwork, err)
+		}
+		if !containsNetwork(plan.AppCandidate.Networks, e.publishNetwork) {
+			plan.AppCandidate.Networks = append(plan.AppCandidate.Networks, e.publishNetwork)
+		}
+	}
 	if err := ensureTemplateResources(ctx, dk, plan); err != nil {
 		return err
 	}
@@ -358,7 +384,7 @@ func (e *Executor) runTemplateDeploy(ctx context.Context, svc *store.Service, pl
 		}
 	}
 	currentStopped := false
-	if preflight.current && plan.Proxy == nil && plan.ExternalNetwork == "" {
+	if preflight.current && plan.Proxy == nil && plan.ExternalNetwork == "" && !noriPublished {
 		if _, err := fmt.Fprintf(output, "Stopping current application %s to release host port\n", plan.AppCurrent.Name); err != nil {
 			return err
 		}
@@ -372,7 +398,7 @@ func (e *Executor) runTemplateDeploy(ctx context.Context, svc *store.Service, pl
 			}
 		}()
 	}
-	publishPort := !preflight.current || currentStopped
+	publishPort := !noriPublished && (!preflight.current || currentStopped)
 	if _, err := fmt.Fprintf(output, "Creating candidate %s\n", plan.AppCandidate.Name); err != nil {
 		return err
 	}
@@ -510,6 +536,15 @@ func ensureTemplateResources(ctx context.Context, dk docker.ManagedClient, plan 
 
 func asManagedResource(resource deploytemplate.Resource) docker.ManagedResource {
 	return docker.ManagedResource{Name: resource.Name, Labels: resource.Labels}
+}
+
+func containsNetwork(networks []string, want string) bool {
+	for _, n := range networks {
+		if n == want {
+			return true
+		}
+	}
+	return false
 }
 
 func applicationSpec(plan deploytemplate.Plan, values map[string]string, publishPort bool) docker.ManagedContainerSpec {
@@ -829,6 +864,13 @@ func (e *Executor) buildEnv(ctx context.Context, svc *store.Service, digest stri
 			}
 			env = append(env, key+"="+value)
 		}
+	}
+	if svc.PublishEnabled && svc.PublishPort != nil && e.publishNetwork != "" {
+		env = append(env,
+			fmt.Sprintf("NORI_PUBLISH_NETWORK=%s", e.publishNetwork),
+			fmt.Sprintf("NORI_PUBLISH_PORT=%d", *svc.PublishPort),
+			fmt.Sprintf("NORI_PUBLISH_TARGET_PORT=%d", svc.PublishContainerPort),
+		)
 	}
 	// Materialize last, after all validation, so failed builds leave no file.
 	envFile, err := writeEnvFile(fileEnv)

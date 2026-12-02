@@ -103,6 +103,10 @@ func main() {
 
 	selfContainer := os.Getenv("NORI_SELF_CONTAINER")
 	pubMgr := publish.NewManager(cfg.Publish, st, dk, a, selfContainer)
+	if cfg.Publish.Enabled() {
+		ex.SetPublishNetwork(cfg.Publish.Network)
+		ex.SetOnDeploySuccess(pubMgr.InvalidateTarget)
+	}
 	if err := pubMgr.Bootstrap(context.Background()); err != nil {
 		log.Printf("publish: bootstrap: %v", err)
 	}
