@@ -391,3 +391,35 @@ func TestMCPPublishToolsAndSchema(t *testing.T) {
 		t.Fatalf("update_service disable publish did not release port: %+v reconciles=%d", svcUpdated, pub.reconcileCount)
 	}
 }
+
+func TestConvertPublishedTemplateToCustomScript(t *testing.T) {
+	port := 18000
+	svc := &store.Service{
+		ID:                   5,
+		Name:                 "webapp",
+		WatchedImage:         "ghcr.io/acme/webapp:latest",
+		Policy:               store.PolicyManual,
+		DeploymentMode:       store.DeploymentModePostgres,
+		TemplateConfig:       `{"version":1,"internal_port":3000,"restart_policy":"unless-stopped","health":{"command":"true","timeout_seconds":30},"postgres":{"image":"postgres:16.4","database":"app","user":"app","password_env":"POSTGRES_PASSWORD","connection_url_env":"DATABASE_URL","ready_timeout_seconds":30}}`,
+		PublishEnabled:       true,
+		PublishContainerPort: 3000,
+		PublishPort:          &port,
+		PublishRequireAuth:   true,
+	}
+	script, err := renderTemplateAsCustomScript(svc)
+	if err != nil {
+		t.Fatalf("renderTemplateAsCustomScript: %v", err)
+	}
+	if strings.Contains(script, "-p 3000:3000") {
+		t.Fatalf("published converted script must not bind -p 3000:3000:\n%s", script)
+	}
+	if strings.Contains(script, `docker network connect "$NORI_PUBLISH_NETWORK" "$SERVICE"`) {
+		t.Fatalf("converted script must not connect nonexistent $SERVICE container:\n%s", script)
+	}
+	if !strings.Contains(script, "NORI_PUBLISH_NETWORK") || !strings.Contains(script, "nori-5-app-candidate") {
+		t.Fatalf("converted script missing publish network attachment on candidate:\n%s", script)
+	}
+	if err := executor.ValidateScript(context.Background(), script); err != nil {
+		t.Fatalf("converted script failed bash -n: %v\n%s", err, script)
+	}
+}

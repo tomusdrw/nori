@@ -39,7 +39,7 @@ func (m *Manager) servePort(pl *portListener, w http.ResponseWriter, r *http.Req
 		m.writeTargetError(w, route, err)
 		return
 	}
-	m.proxyRequest(w, r, route, targetIP)
+	m.proxyRequest(w, r, route, targetIP, true)
 }
 
 func (m *Manager) handleUnauthenticated(route *routeConfig, w http.ResponseWriter, r *http.Request) {
@@ -54,7 +54,11 @@ func (m *Manager) handleUnauthenticated(route *routeConfig, w http.ResponseWrite
 		}
 		next := safePublishNext(r.FormValue("next"))
 		remember := r.FormValue("remember") != ""
-		if err := m.auth.LoginPublish(w, r, r.FormValue("password"), remember); err != nil {
+		loginReq := r
+		if m.cfg.Scheme == "https" {
+			loginReq = r.WithContext(auth.WithSecureCookies(r.Context()))
+		}
+		if err := m.auth.LoginPublish(w, loginReq, r.FormValue("password"), remember); err != nil {
 			renderLoginPage(w, route.serviceName, next, "Invalid credentials.")
 			return
 		}
@@ -92,12 +96,11 @@ func acceptsHTML(r *http.Request) bool {
 	return strings.Contains(strings.ToLower(r.Header.Get("Accept")), "text/html")
 }
 
-func (m *Manager) proxyRequest(w http.ResponseWriter, r *http.Request, route *routeConfig, targetIP string) {
+func (m *Manager) proxyRequest(w http.ResponseWriter, r *http.Request, route *routeConfig, targetIP string, allowRetry bool) {
 	target := &url.URL{
 		Scheme: "http",
 		Host:   net.JoinHostPort(targetIP, fmt.Sprintf("%d", route.containerPort)),
 	}
-	retried := false
 	proxy := &httputil.ReverseProxy{
 		FlushInterval: -1,
 		Rewrite: func(pr *httputil.ProxyRequest) {
@@ -109,8 +112,8 @@ func (m *Manager) proxyRequest(w http.ResponseWriter, r *http.Request, route *ro
 			} else {
 				pr.Out.Header.Set("X-Forwarded-Proto", "http")
 			}
-			if rawCookie := pr.In.Header.Get("Cookie"); rawCookie != "" {
-				scrubbed := scrubNoriCookies(rawCookie)
+			if cookieValues := pr.In.Header.Values("Cookie"); len(cookieValues) > 0 {
+				scrubbed := scrubNoriCookies(strings.Join(cookieValues, "; "))
 				if scrubbed == "" {
 					pr.Out.Header.Del("Cookie")
 				} else {
@@ -118,12 +121,30 @@ func (m *Manager) proxyRequest(w http.ResponseWriter, r *http.Request, route *ro
 				}
 			}
 		},
+		ModifyResponse: func(resp *http.Response) error {
+			if setCookies := resp.Header.Values("Set-Cookie"); len(setCookies) > 0 {
+				kept := make([]string, 0, len(setCookies))
+				for _, sc := range setCookies {
+					name, _, _ := strings.Cut(strings.TrimSpace(sc), "=")
+					name = strings.TrimSpace(name)
+					if isNoriCookieName(name) {
+						continue
+					}
+					kept = append(kept, sc)
+				}
+				if len(kept) == 0 {
+					resp.Header.Del("Set-Cookie")
+				} else {
+					resp.Header["Set-Cookie"] = kept
+				}
+			}
+			return nil
+		},
 		ErrorHandler: func(rw http.ResponseWriter, req *http.Request, proxyErr error) {
 			m.InvalidateTarget(route.serviceName)
-			if !retried && (req.Method == http.MethodGet || req.Method == http.MethodHead) {
-				retried = true
+			if allowRetry && (req.Method == http.MethodGet || req.Method == http.MethodHead) {
 				if freshIP, err := m.resolveTargetIP(req.Context(), route.serviceName, true); err == nil && freshIP != targetIP {
-					m.proxyRequest(rw, req, route, freshIP)
+					m.proxyRequest(rw, req, route, freshIP, false)
 					return
 				}
 			}
@@ -189,10 +210,18 @@ func selectTargetIP(containers []docker.Container, publishNetwork string, selfNe
 			continue
 		}
 		role := c.Labels["nori.role"]
-		if role == "candidate" || role == "rollback" || role == "postgres" {
+		if role == "db" || role == "postgres" || strings.HasSuffix(c.Name, "-postgres") {
 			continue
 		}
-		if role == "app" {
+		if strings.HasSuffix(c.Name, "-candidate") || strings.HasSuffix(c.Name, "-rollback") || role == "rollback" {
+			continue
+		}
+		// Promoted template app containers are renamed from nori-<id>-app-candidate
+		// to nori-<id>-app; Docker/Podman keep the immutable nori.role=candidate label.
+		if role == "candidate" && !strings.HasSuffix(c.Name, "-app") {
+			continue
+		}
+		if role == "app" || (role == "candidate" && strings.HasSuffix(c.Name, "-app")) {
 			preferred = append(preferred, c)
 		} else {
 			others = append(others, c)
@@ -219,6 +248,10 @@ func selectTargetIP(containers []docker.Container, publishNetwork string, selfNe
 	return "", errNoSharedNetwork
 }
 
+func isNoriCookieName(name string) bool {
+	return name == auth.SessionCookie || name == auth.CSRFCookie || name == auth.PublishSessionCookie
+}
+
 // scrubNoriCookies removes Nori's own session and CSRF cookies from a Cookie
 // header while preserving all other cookies intact.
 func scrubNoriCookies(raw string) string {
@@ -231,7 +264,7 @@ func scrubNoriCookies(raw string) string {
 		}
 		name, _, _ := strings.Cut(trimmed, "=")
 		name = strings.TrimSpace(name)
-		if name == auth.SessionCookie || name == auth.CSRFCookie || name == auth.PublishSessionCookie {
+		if isNoriCookieName(name) {
 			continue
 		}
 		kept = append(kept, trimmed)

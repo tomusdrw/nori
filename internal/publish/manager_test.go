@@ -18,6 +18,7 @@ import (
 	"github.com/gorilla/websocket"
 	"nori/internal/auth"
 	"nori/internal/config"
+	"nori/internal/deploytemplate"
 	"nori/internal/docker"
 	"nori/internal/store"
 )
@@ -391,5 +392,146 @@ func TestPublishManagerProxyAuthAndLifecycle(t *testing.T) {
 	}
 	if _, err := noRedirectClient.Get(baseURL + "/"); err == nil {
 		t.Fatal("expected connection error after disabling publish")
+	}
+}
+
+func TestSelectTargetIPTemplatePromotedAndDB(t *testing.T) {
+	plan, err := deploytemplate.BuildPlan(deploytemplate.Input{
+		ServiceID:   7,
+		ServiceName: "webapp",
+		TargetImage: "ghcr.io/acme/webapp@sha256:abc",
+		Config: deploytemplate.Config{
+			Mode:          deploytemplate.ModePostgres,
+			Version:       1,
+			InternalPort:  3000,
+			RestartPolicy: deploytemplate.RestartUnlessStopped,
+			Health:        deploytemplate.HealthCheck{Command: "true", TimeoutSeconds: 30},
+			Postgres: &deploytemplate.PostgresConfig{
+				Image: "postgres:16.4", Database: "app", User: "app",
+				PasswordEnv: "POSTGRES_PASSWORD", ConnectionURLEnv: "DATABASE_URL", ReadyTimeoutSeconds: 30,
+			},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Real Docker/Podman rename keeps AppCandidate.Labels (nori.role=candidate) on promoted AppCurrent and AppRollback.
+	// Database container carries nori.role=db.
+	containers := []docker.Container{
+		{Name: plan.Database.Name, State: "running", Labels: plan.Database.Labels, NetworkIPs: map[string]string{"nori-publish": "10.0.0.2"}},
+		{Name: plan.AppRollback.Name, State: "running", Labels: plan.AppCandidate.Labels, NetworkIPs: map[string]string{"nori-publish": "10.0.0.3"}},
+		{Name: plan.AppCandidate.Name, State: "running", Labels: plan.AppCandidate.Labels, NetworkIPs: map[string]string{"nori-publish": "10.0.0.4"}},
+		{Name: plan.AppCurrent.Name, State: "running", Labels: plan.AppCandidate.Labels, NetworkIPs: map[string]string{"nori-publish": "10.0.0.5"}},
+	}
+	ip, err := selectTargetIP(containers, "nori-publish", nil)
+	if err != nil || ip != "10.0.0.5" {
+		t.Fatalf("selectTargetIP(promoted template) = %q, %v; want 10.0.0.5, nil", ip, err)
+	}
+
+	// If only the DB container is running, must NOT route to it.
+	if ip, err := selectTargetIP(containers[:1], "nori-publish", nil); err == nil {
+		t.Fatalf("selectTargetIP(db only) = %q, nil; want error", ip)
+	}
+}
+
+func TestPublishProxyHardening(t *testing.T) {
+	ctx := context.Background()
+	key := make([]byte, 32)
+	st, err := store.Open(filepath.Join(t.TempDir(), "hardening.db"), key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	hash, _ := auth.HashPassword("pw")
+	a, _ := auth.New(hash, key)
+
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Got-Cookie", strings.Join(r.Header.Values("Cookie"), "; "))
+		// Upstream attempts cookie tossing of Nori cookies alongside its own cookie.
+		w.Header().Add("Set-Cookie", auth.SessionCookie+"=tossed; Path=/")
+		w.Header().Add("Set-Cookie", auth.CSRFCookie+"=tossed; Path=/")
+		w.Header().Add("Set-Cookie", auth.PublishSessionCookie+"=tossed; Path=/")
+		w.Header().Add("Set-Cookie", "app_sess=keep; Path=/")
+		_, _ = w.Write([]byte("ok"))
+	}))
+	defer upstream.Close()
+	u, _ := url.Parse(upstream.URL)
+	upHost, upPortStr, _ := net.SplitHostPort(u.Host)
+	upPort, _ := strconv.Atoi(upPortStr)
+
+	startPort := pickFreePortRange(t, 1)
+	cfg := config.PublishConfig{
+		RangeStart: startPort,
+		RangeEnd:   startPort,
+		Bind:       "127.0.0.1",
+		Network:    "nori-publish",
+		Scheme:     "https",
+	}
+	st.SetPublishPool(startPort, startPort)
+	dk := &docker.Fake{
+		Containers: map[string][]docker.Container{
+			"app": {{Name: "app", State: "running", NetworkIPs: map[string]string{"nori-publish": upHost}}},
+		},
+	}
+	svc := &store.Service{
+		Name: "app", WatchedImage: "nginx:latest", Policy: store.PolicyManual, DeployScript: "echo hi",
+		PublishEnabled: true, PublishContainerPort: upPort, PublishRequireAuth: true,
+	}
+	if err := st.SaveServiceConfig(ctx, svc, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	mgr := NewManager(cfg, st, dk, a, "nori")
+	if err := mgr.Reconcile(ctx); err != nil {
+		t.Fatal(err)
+	}
+	defer mgr.Shutdown(context.Background())
+
+	baseURL := fmt.Sprintf("http://127.0.0.1:%d", startPort)
+	client := &http.Client{
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+		Timeout:       5 * time.Second,
+	}
+
+	// 1. Scheme=https mints nori_publish_session with Secure=true even behind TLS terminator.
+	form := url.Values{"password": {"pw"}, "next": {"/"}}
+	loginReq, _ := http.NewRequest(http.MethodPost, baseURL+"/__nori/auth/login", strings.NewReader(form.Encode()))
+	loginReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	loginResp, err := client.Do(loginReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	loginResp.Body.Close()
+	var pubCookie *http.Cookie
+	for _, c := range loginResp.Cookies() {
+		if c.Name == auth.PublishSessionCookie {
+			pubCookie = c
+		}
+	}
+	if pubCookie == nil || !pubCookie.Secure {
+		t.Fatalf("expected Secure nori_publish_session when Scheme=https, got %+v", pubCookie)
+	}
+
+	// 2. Multi-header Cookie scrubbing strips Nori cookies across all Cookie headers.
+	req, _ := http.NewRequest(http.MethodGet, baseURL+"/", nil)
+	req.Header.Add("Cookie", auth.PublishSessionCookie+"="+pubCookie.Value)
+	req.Header.Add("Cookie", "app_sid=keep")
+	req.Header.Add("Cookie", auth.SessionCookie+"=leak; theme=dark")
+	resp, err := client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if got := resp.Header.Get("X-Got-Cookie"); got != "app_sid=keep; theme=dark" {
+		t.Fatalf("multi-header scrubbed Cookie = %q, want %q", got, "app_sid=keep; theme=dark")
+	}
+
+	// 3. Upstream Set-Cookie tossing of Nori cookies is stripped while app_sess is preserved.
+	var gotNames []string
+	for _, c := range resp.Cookies() {
+		gotNames = append(gotNames, c.Name)
+	}
+	if len(gotNames) != 1 || gotNames[0] != "app_sess" {
+		t.Fatalf("response Set-Cookie names = %v, want [app_sess]", gotNames)
 	}
 }
