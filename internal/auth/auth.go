@@ -19,10 +19,13 @@ import (
 )
 
 const (
-	sessionCookie = "nori_session"
-	csrfCookie    = "nori_csrf"
-	sessionTTL    = 24 * time.Hour
-	rememberTTL   = 30 * 24 * time.Hour
+	SessionCookie        = "nori_session"
+	CSRFCookie           = "nori_csrf"
+	PublishSessionCookie = "nori_publish_session"
+	sessionCookie        = SessionCookie
+	csrfCookie           = CSRFCookie
+	sessionTTL           = 24 * time.Hour
+	rememberTTL          = 30 * 24 * time.Hour
 )
 
 type contextKey string
@@ -115,6 +118,49 @@ func (a *Auth) writeSession(w http.ResponseWriter, secure bool, user string, ttl
 func (a *Auth) Logout(w http.ResponseWriter) {
 	clearCookie(w, sessionCookie)
 	clearCookie(w, csrfCookie)
+	clearCookie(w, PublishSessionCookie)
+}
+
+// AuthenticatePublish reports whether r carries either a valid full admin
+// nori_session cookie (same-scheme SSO) or a valid publish-only
+// nori_publish_session cookie.
+func (a *Auth) AuthenticatePublish(r *http.Request) bool {
+	if _, err := a.userFromRequest(r); err == nil {
+		return true
+	}
+	cookie, err := r.Cookie(PublishSessionCookie)
+	if err != nil {
+		return false
+	}
+	_, err = a.verifyPublishSession(cookie.Value)
+	return err == nil
+}
+
+// LoginPublish authenticates the admin password and issues a publish-only
+// session cookie that cannot access Nori's admin dashboard, API, or MCP.
+func (a *Auth) LoginPublish(w http.ResponseWriter, r *http.Request, password string, remember bool) error {
+	if err := bcrypt.CompareHashAndPassword(a.passwordHash, []byte(password)); err != nil {
+		return errors.New("invalid credentials")
+	}
+	ttl := sessionTTL
+	if remember {
+		ttl = rememberTTL
+	}
+	exp := time.Now().Add(ttl)
+	token, err := a.signPublishSession("admin", ttl, exp)
+	if err != nil {
+		return err
+	}
+	http.SetCookie(w, &http.Cookie{
+		Name:     PublishSessionCookie,
+		Value:    token,
+		Path:     "/",
+		HttpOnly: true,
+		SameSite: http.SameSiteLaxMode,
+		Secure:   requestSecure(r),
+		Expires:  exp,
+	})
+	return nil
 }
 
 func (a *Auth) Middleware(next http.Handler) http.Handler {
@@ -224,6 +270,44 @@ func (a *Auth) verifySession(token string) (session, error) {
 	}
 	user, ttlStr, expStr, sig := parts[0], parts[1], parts[2], parts[3]
 	payload := user + "|" + ttlStr + "|" + expStr
+	mac := hmac.New(sha256.New, a.sessionKey)
+	mac.Write([]byte(payload))
+	if !hmac.Equal([]byte(sig), []byte(hex.EncodeToString(mac.Sum(nil)))) {
+		return session{}, errors.New("bad signature")
+	}
+	ttlSecs, err := strconv.ParseInt(ttlStr, 10, 64)
+	if err != nil || ttlSecs <= 0 {
+		return session{}, errors.New("bad session ttl")
+	}
+	exp, err := strconv.ParseInt(expStr, 10, 64)
+	if err != nil {
+		return session{}, errors.New("bad session exp")
+	}
+	if time.Now().Unix() > exp {
+		return session{}, errors.New("session expired")
+	}
+	return session{user: user, ttl: time.Duration(ttlSecs) * time.Second, exp: time.Unix(exp, 0)}, nil
+}
+
+func (a *Auth) signPublishSession(user string, ttl time.Duration, exp time.Time) (string, error) {
+	payload := fmt.Sprintf("publish|%s|%d|%d", user, int64(ttl.Seconds()), exp.Unix())
+	mac := hmac.New(sha256.New, a.sessionKey)
+	mac.Write([]byte(payload))
+	sig := hex.EncodeToString(mac.Sum(nil))
+	return base64.RawURLEncoding.EncodeToString([]byte(payload + "|" + sig)), nil
+}
+
+func (a *Auth) verifyPublishSession(token string) (session, error) {
+	raw, err := base64.RawURLEncoding.DecodeString(token)
+	if err != nil {
+		return session{}, err
+	}
+	parts := strings.Split(string(raw), "|")
+	if len(parts) != 5 || parts[0] != "publish" {
+		return session{}, errors.New("bad publish session")
+	}
+	user, ttlStr, expStr, sig := parts[1], parts[2], parts[3], parts[4]
+	payload := "publish|" + user + "|" + ttlStr + "|" + expStr
 	mac := hmac.New(sha256.New, a.sessionKey)
 	mac.Write([]byte(payload))
 	if !hmac.Equal([]byte(sig), []byte(hex.EncodeToString(mac.Sum(nil)))) {

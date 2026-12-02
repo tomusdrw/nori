@@ -152,3 +152,86 @@ func TestExpiredSessionRejected(t *testing.T) {
 		t.Fatal("expired session should be rejected")
 	}
 }
+
+func TestPublishAuthIsolationAndSSO(t *testing.T) {
+	a := newTestAuth(t)
+
+	// 1. Valid nori_session cookie grants access on published ports (same-scheme SSO).
+	adminRec := httptest.NewRecorder()
+	if err := a.Login(adminRec, httptest.NewRequest(http.MethodPost, "/login", nil), "secret", false); err != nil {
+		t.Fatal(err)
+	}
+	adminCookie := cookieByName(adminRec.Result().Cookies(), SessionCookie)
+	if adminCookie == nil {
+		t.Fatal("missing SessionCookie")
+	}
+	reqAdmin := httptest.NewRequest(http.MethodGet, "/", nil)
+	reqAdmin.AddCookie(adminCookie)
+	if !a.AuthenticatePublish(reqAdmin) {
+		t.Fatal("AuthenticatePublish should accept valid nori_session")
+	}
+
+	// 2. Wrong password fails and sets no cookie.
+	badRec := httptest.NewRecorder()
+	if err := a.LoginPublish(badRec, httptest.NewRequest(http.MethodPost, "/__nori/auth/login", nil), "wrong", false); err == nil {
+		t.Fatal("LoginPublish should reject wrong password")
+	}
+	if len(badRec.Result().Cookies()) != 0 {
+		t.Fatalf("LoginPublish set cookies on failure: %v", badRec.Result().Cookies())
+	}
+
+	// 3. Valid LoginPublish on plain HTTP sets only nori_publish_session (non-Secure, HttpOnly, SameSite=Lax).
+	pubRec := httptest.NewRecorder()
+	if err := a.LoginPublish(pubRec, httptest.NewRequest(http.MethodPost, "http://nori.local:18001/__nori/auth/login", nil), "secret", false); err != nil {
+		t.Fatalf("LoginPublish: %v", err)
+	}
+	pubCookies := pubRec.Result().Cookies()
+	pubCookie := cookieByName(pubCookies, PublishSessionCookie)
+	if pubCookie == nil {
+		t.Fatalf("missing PublishSessionCookie in %v", pubCookies)
+	}
+	if cookieByName(pubCookies, SessionCookie) != nil || cookieByName(pubCookies, CSRFCookie) != nil {
+		t.Fatalf("LoginPublish must not set admin cookies: %v", pubCookies)
+	}
+	if !pubCookie.HttpOnly || pubCookie.SameSite != http.SameSiteLaxMode || pubCookie.Secure {
+		t.Fatalf("unexpected publish cookie flags: %+v", pubCookie)
+	}
+
+	// 4. Request with ONLY nori_publish_session passes AuthenticatePublish.
+	reqPub := httptest.NewRequest(http.MethodGet, "/", nil)
+	reqPub.AddCookie(pubCookie)
+	if !a.AuthenticatePublish(reqPub) {
+		t.Fatal("AuthenticatePublish should accept valid nori_publish_session")
+	}
+
+	// 5. Review Focus #1: Request with ONLY nori_publish_session MUST be rejected by admin Middleware.
+	mwRec := httptest.NewRecorder()
+	reachedAdmin := false
+	a.Middleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		reachedAdmin = true
+	})).ServeHTTP(mwRec, reqPub)
+	if reachedAdmin || mwRec.Code != http.StatusSeeOther {
+		t.Fatalf("publish-only cookie reached admin middleware: reached=%v status=%d", reachedAdmin, mwRec.Code)
+	}
+	// Also verify swapping the publish token value into nori_session is rejected (distinct HMAC domain).
+	spoofReq := httptest.NewRequest(http.MethodGet, "/", nil)
+	spoofReq.AddCookie(&http.Cookie{Name: SessionCookie, Value: pubCookie.Value})
+	spoofRec := httptest.NewRecorder()
+	a.Middleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		reachedAdmin = true
+	})).ServeHTTP(spoofRec, spoofReq)
+	if reachedAdmin || spoofRec.Code != http.StatusSeeOther {
+		t.Fatalf("spoofed publish token accepted as nori_session: reached=%v status=%d", reachedAdmin, spoofRec.Code)
+	}
+
+	// 6. Logout clears all three cookies.
+	logoutRec := httptest.NewRecorder()
+	a.Logout(logoutRec)
+	cleared := logoutRec.Result().Cookies()
+	for _, name := range []string{SessionCookie, CSRFCookie, PublishSessionCookie} {
+		c := cookieByName(cleared, name)
+		if c == nil || c.MaxAge >= 0 {
+			t.Fatalf("Logout did not clear %s: %+v", name, c)
+		}
+	}
+}
