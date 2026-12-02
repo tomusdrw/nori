@@ -25,3 +25,55 @@ func TestFake_ImplementsClient(t *testing.T) {
 		t.Fatalf("expected ExitCode to be 0, got %d", got[0].ExitCode)
 	}
 }
+
+func TestFakePublishNetworkOperations(t *testing.T) {
+	ctx := context.Background()
+	f := &Fake{
+		Containers: map[string][]Container{
+			"sadoc": {{
+				Name:       "sadoc",
+				State:      "running",
+				Labels:     map[string]string{"nori.service": "sadoc", "nori.role": "app"},
+				NetworkIPs: map[string]string{"nori-publish": "172.25.0.4"},
+			}},
+		},
+	}
+	// 1. EnsurePublishNetwork creates a non-internal bridge network labeled nori.managed=true, nori.role=publish; idempotent on second call.
+	if err := f.EnsurePublishNetwork(ctx, "nori-publish"); err != nil {
+		t.Fatalf("EnsurePublishNetwork: %v", err)
+	}
+	if err := f.EnsurePublishNetwork(ctx, "nori-publish"); err != nil {
+		t.Fatalf("EnsurePublishNetwork second call: %v", err)
+	}
+	netRes, ok := f.Networks["nori-publish"]
+	if !ok || netRes.Labels["nori.managed"] != "true" || netRes.Labels["nori.role"] != "publish" {
+		t.Fatalf("unexpected publish network resource: %+v", netRes)
+	}
+
+	// 2. EnsurePublishNetwork rejects an existing internal network.
+	f.InternalNetworks = map[string]bool{"isolated": true}
+	if err := f.EnsurePublishNetwork(ctx, "isolated"); err == nil {
+		t.Fatal("expected error for existing internal network")
+	}
+
+	// 3. ConnectSelfToNetwork attaches selfContainer and SelfNetworks returns it.
+	if err := f.ConnectSelfToNetwork(ctx, "nori", "nori-publish"); err != nil {
+		t.Fatalf("ConnectSelfToNetwork: %v", err)
+	}
+	nets, err := f.SelfNetworks(ctx, "nori")
+	if err != nil {
+		t.Fatalf("SelfNetworks: %v", err)
+	}
+	if len(nets) != 1 || nets[0] != "nori-publish" {
+		t.Fatalf("SelfNetworks = %v, want [nori-publish]", nets)
+	}
+
+	// 4. ListByService preserves Labels and NetworkIPs.
+	got, err := f.ListByService(ctx, "sadoc")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got[0].Labels["nori.role"] != "app" || got[0].NetworkIPs["nori-publish"] != "172.25.0.4" {
+		t.Fatalf("unexpected container metadata: %+v", got[0])
+	}
+}

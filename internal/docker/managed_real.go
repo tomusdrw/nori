@@ -5,7 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"maps"
+	"sort"
 	"strconv"
 	"time"
 
@@ -126,6 +128,66 @@ func (r *realClient) EnsureNetwork(ctx context.Context, want ManagedResource) er
 	}
 	_, err = r.cli.NetworkCreate(ctx, want.Name, network.CreateOptions{Driver: network.NetworkBridge, Internal: true, Labels: maps.Clone(want.Labels)})
 	return managedError(err)
+}
+
+func (r *realClient) EnsurePublishNetwork(ctx context.Context, name string) error {
+	inspect, err := r.cli.NetworkInspect(ctx, name, network.InspectOptions{})
+	if err == nil {
+		if inspect.Internal {
+			return fmt.Errorf("publish network %q must not be internal (containers need outbound access)", name)
+		}
+		if inspect.Labels["nori.role"] != "publish" {
+			log.Printf("publish: reusing existing network %q without nori.role=publish label", name)
+		}
+		return nil
+	}
+	if !errdefs.IsNotFound(err) {
+		return managedError(err)
+	}
+	_, err = r.cli.NetworkCreate(ctx, name, network.CreateOptions{
+		Driver:   network.NetworkBridge,
+		Internal: false,
+		Labels:   map[string]string{"nori.managed": "true", "nori.role": "publish"},
+	})
+	return managedError(err)
+}
+
+func (r *realClient) ConnectSelfToNetwork(ctx context.Context, selfContainer, networkName string) error {
+	if selfContainer == "" {
+		return nil
+	}
+	inspect, err := r.cli.ContainerInspect(ctx, selfContainer)
+	if err != nil {
+		return managedError(err)
+	}
+	if inspect.NetworkSettings != nil {
+		if _, connected := inspect.NetworkSettings.Networks[networkName]; connected {
+			return nil
+		}
+	}
+	if err := r.cli.NetworkConnect(ctx, networkName, selfContainer, nil); err != nil {
+		return fmt.Errorf("connect container %q to publish network %q (on rootless Podman, start Nori with `launcher up --publish-ports` so it joins at creation): %w", selfContainer, networkName, managedError(err))
+	}
+	return nil
+}
+
+func (r *realClient) SelfNetworks(ctx context.Context, selfContainer string) ([]string, error) {
+	if selfContainer == "" {
+		return nil, nil
+	}
+	inspect, err := r.cli.ContainerInspect(ctx, selfContainer)
+	if err != nil {
+		return nil, managedError(err)
+	}
+	if inspect.NetworkSettings == nil || len(inspect.NetworkSettings.Networks) == 0 {
+		return nil, nil
+	}
+	names := make([]string, 0, len(inspect.NetworkSettings.Networks))
+	for name := range inspect.NetworkSettings.Networks {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	return names, nil
 }
 
 func (r *realClient) EnsureVolume(ctx context.Context, want ManagedResource) error {

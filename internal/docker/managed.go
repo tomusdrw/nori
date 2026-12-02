@@ -71,6 +71,7 @@ type ManagedClient interface {
 	InspectNetwork(context.Context, string) (ManagedResource, error)
 	InspectVolume(context.Context, string) (ManagedResource, error)
 	EnsureNetwork(context.Context, ManagedResource) error
+	EnsurePublishNetwork(context.Context, string) error
 	EnsureVolume(context.Context, ManagedResource) error
 	RunProbe(context.Context, ManagedProbe) error
 }
