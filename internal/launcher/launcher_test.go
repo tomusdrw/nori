@@ -440,6 +440,8 @@ func TestEditableEnvironmentHidesLauncherManagedValues(t *testing.T) {
 			"NORI_CONFIG_VOLUME=config-volume\n"+
 			"NORI_SELF_CONTAINER=nori\n"+
 			"NORI_SELF_IMAGE=ghcr.io/acme/nori:latest\n"+
+			"NORI_PUBLISH_PORT_RANGE=18000-18049\n"+
+			"NORI_PUBLISH_NETWORK=nori-publish\n"+
 			"NORI_POLL_INTERVAL=30s\n"+
 			"VIRTUAL_HOST=nori.example.com\n",
 	), 0o600); err != nil {
@@ -457,6 +459,8 @@ func TestEditableEnvironmentHidesLauncherManagedValues(t *testing.T) {
 		"NORI_CONFIG_VOLUME",
 		"NORI_SELF_CONTAINER",
 		"NORI_SELF_IMAGE",
+		"NORI_PUBLISH_PORT_RANGE",
+		"NORI_PUBLISH_NETWORK",
 	} {
 		if strings.Contains(content, hidden) {
 			t.Errorf("editable environment exposes protected key %s: %q", hidden, content)
@@ -529,6 +533,8 @@ func TestReplaceEditableEnvironmentRejectsProtectedValuesWithoutChangingFile(t *
 		"NORI_CONFIG_VOLUME",
 		"NORI_SELF_CONTAINER",
 		"NORI_SELF_IMAGE",
+		"NORI_PUBLISH_PORT_RANGE",
+		"NORI_PUBLISH_NETWORK",
 	} {
 		t.Run(protected, func(t *testing.T) {
 			l := &Launcher{ConfigDir: t.TempDir()}
@@ -560,6 +566,8 @@ func TestReplaceEditableEnvironmentEmptyPreservesAllProtectedValues(t *testing.T
 		"NORI_CONFIG_VOLUME=config-volume\n" +
 		"NORI_SELF_CONTAINER=nori\n" +
 		"NORI_SELF_IMAGE=ghcr.io/acme/nori:latest\n" +
+		"NORI_PUBLISH_PORT_RANGE=18000-18049\n" +
+		"NORI_PUBLISH_NETWORK=nori-publish\n" +
 		"VIRTUAL_HOST=nori.example.com\n"
 	if err := os.WriteFile(l.envPath(), []byte(original), 0o600); err != nil {
 		t.Fatal(err)
@@ -574,12 +582,14 @@ func TestReplaceEditableEnvironmentEmptyPreservesAllProtectedValues(t *testing.T
 	}
 	values := dotenvValues(t, string(data))
 	for key, want := range map[string]string{
-		"NORI_KEY":            "encryption-secret",
-		"NORI_SESSION_KEY":    "session-secret",
-		"NORI_ADMIN_HASH":     "admin-secret",
-		"NORI_CONFIG_VOLUME":  "config-volume",
-		"NORI_SELF_CONTAINER": "nori",
-		"NORI_SELF_IMAGE":     "ghcr.io/acme/nori:latest",
+		"NORI_KEY":                "encryption-secret",
+		"NORI_SESSION_KEY":        "session-secret",
+		"NORI_ADMIN_HASH":         "admin-secret",
+		"NORI_CONFIG_VOLUME":      "config-volume",
+		"NORI_SELF_CONTAINER":     "nori",
+		"NORI_SELF_IMAGE":         "ghcr.io/acme/nori:latest",
+		"NORI_PUBLISH_PORT_RANGE": "18000-18049",
+		"NORI_PUBLISH_NETWORK":    "nori-publish",
 	} {
 		if values[key] != want {
 			t.Errorf("%s = %q, want %q", key, values[key], want)
@@ -729,9 +739,9 @@ func equal(a, b []string) bool {
 }
 
 type scriptRunner struct {
-	calls        [][]string
-	inspectErrs  map[string]error
-	outputs      map[string]string
+	calls       [][]string
+	inspectErrs map[string]error
+	outputs     map[string]string
 }
 
 func (s *scriptRunner) Run(_ context.Context, name string, args ...string) error {

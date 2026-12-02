@@ -806,6 +806,10 @@ func (s *Server) handleServiceUpdate(w http.ResponseWriter, r *http.Request) {
 		svc.PublishEnabled = form.PublishEnabled
 		svc.PublishContainerPort = form.PublishContainerPort
 		svc.PublishRequireAuth = form.PublishRequireAuth
+		if svc.PublishPort != nil {
+			form.PublishPort = *svc.PublishPort
+		}
+		form.PublishStatus = s.publishStatus(&previous)
 	}
 	mode, config, err := normalizedTemplateConfig(form.DeploymentMode, form.TemplateConfig)
 	if err != nil {
@@ -828,6 +832,7 @@ func (s *Server) handleServiceUpdate(w http.ResponseWriter, r *http.Request) {
 			current, currentErr := s.store.GetService(r.Context(), svc.ID)
 			if currentErr == nil {
 				conflictForm := serviceForm(current)
+				conflictForm.PublishStatus = s.publishStatus(current)
 				conflictForm.EnvFile, currentErr = s.store.GetEnvFile(r.Context(), current.ID)
 				if currentErr != nil {
 					http.Error(w, "could not reload service configuration", http.StatusInternalServerError)
@@ -846,6 +851,7 @@ func (s *Server) handleServiceUpdate(w http.ResponseWriter, r *http.Request) {
 		}
 		if !svc.IsSelf {
 			retryForm := serviceForm(svc)
+			retryForm.PublishStatus = s.publishStatus(&previous)
 			// Preserve the precondition the client actually submitted; upgrading it
 			// to the freshly read version could let a retry commit stale fields.
 			retryForm.ConfigVersion = form.ConfigVersion
@@ -1189,6 +1195,7 @@ func (s *Server) serviceToEditForm(ctx context.Context, svc *store.Service) (Ser
 		return ServiceFormData{}, err
 	}
 	form := serviceForm(svc)
+	form.PublishStatus = s.publishStatus(svc)
 	form.EnvFile = content
 	if form.DeploymentMode == string(store.DeploymentModeSingleContainer) || form.DeploymentMode == string(store.DeploymentModePostgres) {
 		form.TemplatePreview, err = templatePreview(svc)
@@ -1207,8 +1214,8 @@ func serviceForm(svc *store.Service) ServiceFormData {
 	return ServiceFormData{
 		Name: svc.Name, Description: svc.Description, IconURL: svc.IconURL, Group: svc.Group, WatchedImage: svc.WatchedImage, Policy: string(svc.Policy),
 		CronExpr: svc.CronExpr, DeployScript: svc.DeployScript, HealthURL: svc.HealthURL, IsSelf: svc.IsSelf,
-		ConfigVersion:        svc.ConfigVersion,
-		DeploymentMode:       string(svc.DeploymentMode), TemplateConfig: svc.TemplateConfig,
+		ConfigVersion:  svc.ConfigVersion,
+		DeploymentMode: string(svc.DeploymentMode), TemplateConfig: svc.TemplateConfig,
 		ManualScript:         svc.DeploymentMode == store.DeploymentModeManualScript,
 		PublishEnabled:       svc.PublishEnabled,
 		PublishContainerPort: svc.PublishContainerPort,
@@ -1246,10 +1253,10 @@ func parseServiceForm(r *http.Request) ServiceFormData {
 		Group:       r.PostFormValue("group"),
 		Name:        r.FormValue("name"), WatchedImage: r.FormValue("watched_image"),
 		Policy: r.FormValue("policy"), CronExpr: r.FormValue("cron_expr"), HealthURL: r.FormValue("health_url"),
-		DeployScript:         executor.NormalizeNewlines(r.FormValue("deploy_script")),
-		EnvFile:              executor.NormalizeNewlines(r.FormValue("env_file")),
-		ConfigVersion:        configVersion,
-		DeploymentMode:       mode, TemplateConfig: executor.NormalizeNewlines(templateConfig),
+		DeployScript:   executor.NormalizeNewlines(r.FormValue("deploy_script")),
+		EnvFile:        executor.NormalizeNewlines(r.FormValue("env_file")),
+		ConfigVersion:  configVersion,
+		DeploymentMode: mode, TemplateConfig: executor.NormalizeNewlines(templateConfig),
 		ManualScript:         mode == string(store.DeploymentModeManualScript),
 		PublishEnabled:       publishEnabled,
 		PublishContainerPort: publishContainerPort,

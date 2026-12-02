@@ -903,7 +903,7 @@ func validateEnvironmentValue(value string) error {
 
 func isProtectedEnvironmentKey(key string) bool {
 	switch key {
-	case "NORI_KEY", "NORI_SESSION_KEY", "NORI_ADMIN_HASH", "NORI_CONFIG_VOLUME", "NORI_SELF_CONTAINER", "NORI_SELF_IMAGE", updateReportEnv:
+	case "NORI_KEY", "NORI_SESSION_KEY", "NORI_ADMIN_HASH", "NORI_CONFIG_VOLUME", "NORI_SELF_CONTAINER", "NORI_SELF_IMAGE", "NORI_PUBLISH_PORT_RANGE", "NORI_PUBLISH_NETWORK", updateReportEnv:
 		return true
 	default:
 		return false

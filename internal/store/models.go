@@ -20,17 +20,17 @@ const (
 )
 
 type Service struct {
-	ID             int64
-	Description    string `json:"description"`
-	IconURL        string `json:"icon_url"`
-	Group          string `json:"group"`
-	Name           string
-	WatchedImage   string
-	Policy         Policy
-	CronExpr       string
-	DeployScript   string
-	IsSelf         bool
-	HealthURL      string
+	ID                   int64
+	Description          string `json:"description"`
+	IconURL              string `json:"icon_url"`
+	Group                string `json:"group"`
+	Name                 string
+	WatchedImage         string
+	Policy               Policy
+	CronExpr             string
+	DeployScript         string
+	IsSelf               bool
+	HealthURL            string
 	DeploymentMode       DeploymentMode
 	TemplateConfig       string
 	ConfigVersion        int64 `json:"config_version"`

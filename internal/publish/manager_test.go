@@ -534,4 +534,118 @@ func TestPublishProxyHardening(t *testing.T) {
 	if len(gotNames) != 1 || gotNames[0] != "app_sess" {
 		t.Fatalf("response Set-Cookie names = %v, want [app_sess]", gotNames)
 	}
+
+	// 4. Cross-origin POST /__nori/auth/login is rejected with 403.
+	crossReq, _ := http.NewRequest(http.MethodPost, baseURL+"/__nori/auth/login", strings.NewReader(form.Encode()))
+	crossReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	crossReq.Header.Set("Origin", "https://evil.example")
+	crossResp, err := client.Do(crossReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	crossResp.Body.Close()
+	if crossResp.StatusCode != http.StatusForbidden {
+		t.Fatalf("cross-origin login status = %d, want 403", crossResp.StatusCode)
+	}
+
+	// 5. Wrong password returns 401 Unauthorized without setting publish cookie.
+	badForm := url.Values{"password": {"wrong"}, "next": {"/"}}
+	badReq, _ := http.NewRequest(http.MethodPost, baseURL+"/__nori/auth/login", strings.NewReader(badForm.Encode()))
+	badReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	badResp, err := client.Do(badReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	badBody, _ := io.ReadAll(badResp.Body)
+	badResp.Body.Close()
+	if badResp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("wrong password status = %d, want 401", badResp.StatusCode)
+	}
+	if !strings.Contains(string(badBody), "Invalid credentials.") {
+		t.Fatalf("wrong password body missing error message: %s", string(badBody))
+	}
+	if len(badResp.Cookies()) != 0 {
+		t.Fatalf("wrong password unexpectedly set cookies: %+v", badResp.Cookies())
+	}
+
+	// 6. Oversized login POST body is rejected with 400 Bad Request.
+	hugeBody := "password=" + strings.Repeat("a", 8192)
+	hugeReq, _ := http.NewRequest(http.MethodPost, baseURL+"/__nori/auth/login", strings.NewReader(hugeBody))
+	hugeReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	hugeResp, err := client.Do(hugeReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hugeResp.Body.Close()
+	if hugeResp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("oversized login body status = %d, want 400", hugeResp.StatusCode)
+	}
+}
+
+type rotatingIPDocker struct {
+	*docker.Fake
+	ips   []string
+	calls int
+}
+
+func (r *rotatingIPDocker) ListByService(_ context.Context, _ string) ([]docker.Container, error) {
+	idx := r.calls
+	if idx >= len(r.ips) {
+		idx = len(r.ips) - 1
+	}
+	r.calls++
+	return []docker.Container{
+		{Name: "flaky", State: "running", NetworkIPs: map[string]string{"nori-publish": r.ips[idx]}},
+	}, nil
+}
+
+func TestPublishProxyBoundedRetry(t *testing.T) {
+	ctx := context.Background()
+	st, err := store.Open(filepath.Join(t.TempDir(), "retry.db"), make([]byte, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	// Pick an unused port on loopback to guarantee immediate connection refused.
+	closedPort := pickFreePortRange(t, 1)
+	startPort := pickFreePortRange(t, 1)
+	cfg := config.PublishConfig{
+		RangeStart: startPort,
+		RangeEnd:   startPort,
+		Bind:       "127.0.0.1",
+		Network:    "nori-publish",
+		Scheme:     "http",
+	}
+	st.SetPublishPool(startPort, startPort)
+
+	dk := &rotatingIPDocker{
+		Fake: &docker.Fake{},
+		ips:  []string{"127.0.0.1", "127.0.0.2", "127.0.0.3"},
+	}
+	svc := &store.Service{
+		Name: "flaky", WatchedImage: "nginx:latest", Policy: store.PolicyManual, DeployScript: "echo hi",
+		PublishEnabled: true, PublishContainerPort: closedPort, PublishRequireAuth: false,
+	}
+	if err := st.SaveServiceConfig(ctx, svc, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	mgr := NewManager(cfg, st, dk, nil, "nori")
+	if err := mgr.Reconcile(ctx); err != nil {
+		t.Fatal(err)
+	}
+	defer mgr.Shutdown(context.Background())
+
+	resp, err := http.Get(fmt.Sprintf("http://127.0.0.1:%d/", startPort))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusBadGateway {
+		t.Fatalf("status = %d, want 502", resp.StatusCode)
+	}
+	if dk.calls != 2 {
+		t.Fatalf("ListByService calls = %d, want 2 (initial + 1 bounded retry)", dk.calls)
+	}
 }

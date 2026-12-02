@@ -1250,10 +1250,15 @@ func TestExecutorPublishEnvAndTemplateAttachment(t *testing.T) {
 	defer st.Close()
 	st.SetPublishPool(18000, 18010)
 
-	var capturedEnv []string
-	var deployedNames []string
+	var (
+		mu            sync.Mutex
+		capturedEnv   []string
+		deployedNames []string
+	)
 	runner := &funcRunner{run: func(_ context.Context, _ string, env []string, _, _ io.Writer) error {
+		mu.Lock()
 		capturedEnv = append([]string(nil), env...)
+		mu.Unlock()
 		return nil
 	}}
 	dk := &docker.Fake{}
@@ -1263,7 +1268,9 @@ func TestExecutorPublishEnvAndTemplateAttachment(t *testing.T) {
 	ex.SetDocker(dk)
 	ex.SetPublishNetwork("nori-publish")
 	ex.SetOnDeploySuccess(func(name string) {
+		mu.Lock()
 		deployedNames = append(deployedNames, name)
+		mu.Unlock()
 	})
 
 	// 1. Custom script with PublishEnabled=true receives NORI_PUBLISH_* env vars.
@@ -1286,17 +1293,21 @@ func TestExecutorPublishEnvAndTemplateAttachment(t *testing.T) {
 	if d := waitForDeployment(t, st, id); d.Status != store.DeploySuccess {
 		t.Fatalf("custom deploy status = %s log = %q", d.Status, d.Log)
 	}
-	if !containsEnv(capturedEnv, "NORI_PUBLISH_NETWORK=nori-publish") ||
-		!containsEnv(capturedEnv, "NORI_PUBLISH_PORT=18000") ||
-		!containsEnv(capturedEnv, "NORI_PUBLISH_TARGET_PORT=8765") {
-		t.Fatalf("missing NORI_PUBLISH_* env vars in %v", capturedEnv)
+	mu.Lock()
+	gotEnv := append([]string(nil), capturedEnv...)
+	gotDeployed := append([]string(nil), deployedNames...)
+	capturedEnv = nil
+	mu.Unlock()
+	if !containsEnv(gotEnv, "NORI_PUBLISH_NETWORK=nori-publish") ||
+		!containsEnv(gotEnv, "NORI_PUBLISH_PORT=18000") ||
+		!containsEnv(gotEnv, "NORI_PUBLISH_TARGET_PORT=8765") {
+		t.Fatalf("missing NORI_PUBLISH_* env vars in %v", gotEnv)
 	}
-	if len(deployedNames) != 1 || deployedNames[0] != "sadoc" {
-		t.Fatalf("onDeploySuccess = %v, want [sadoc]", deployedNames)
+	if len(gotDeployed) != 1 || gotDeployed[0] != "sadoc" {
+		t.Fatalf("onDeploySuccess = %v, want [sadoc]", gotDeployed)
 	}
 
 	// 2. Custom script with PublishEnabled=false receives none of NORI_PUBLISH_*.
-	capturedEnv = nil
 	plainSvc := &store.Service{
 		Name:         "plain",
 		WatchedImage: "ghcr.io/acme/plain:latest",
@@ -1313,7 +1324,10 @@ func TestExecutorPublishEnvAndTemplateAttachment(t *testing.T) {
 	if d := waitForDeployment(t, st, id2); d.Status != store.DeploySuccess {
 		t.Fatalf("plain deploy failed: %q", d.Log)
 	}
-	for _, entry := range capturedEnv {
+	mu.Lock()
+	plainEnv := append([]string(nil), capturedEnv...)
+	mu.Unlock()
+	for _, entry := range plainEnv {
 		if strings.HasPrefix(entry, "NORI_PUBLISH_") {
 			t.Fatalf("unexpected publish env var for unpublished service: %q", entry)
 		}

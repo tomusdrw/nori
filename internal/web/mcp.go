@@ -31,16 +31,16 @@ type mcpID struct {
 	ServiceID int64 `json:"service_id" jsonschema:"Service ID"`
 }
 type mcpCreate struct {
-	IconURL        string          `json:"icon_url,omitempty" jsonschema:"Optional HTTPS image URL for the dashboard service icon. Do not include credentials or secrets."`
-	Group          string          `json:"group,omitempty" jsonschema:"Dashboard group. Reuse a matching group from list_services or supply a new name. Omit or leave blank for Ungrouped."`
-	Description    string          `json:"description,omitempty" jsonschema:"Describe the service purpose and deployment-specific context such as environment, domains, dependencies, persistent storage, and operational notes. Do not include secrets."`
-	Name           string          `json:"name"`
-	WatchedImage   string          `json:"watched_image,omitempty" jsonschema:"Image reference to track. Omit for manual_script. Required for all other deployment modes."`
-	DeployScript   string          `json:"deploy_script,omitempty"`
-	DeploymentMode string          `json:"deployment_mode,omitempty" jsonschema:"custom, manual_script, single_container, or postgres; defaults to custom"`
-	TemplateConfig json.RawMessage `json:"template_config,omitempty" jsonschema:"Required for template modes; structured non-secret deployment configuration"`
-	Policy         string          `json:"policy,omitempty"`
-	CronExpr       string          `json:"cron_expr,omitempty"`
+	IconURL              string          `json:"icon_url,omitempty" jsonschema:"Optional HTTPS image URL for the dashboard service icon. Do not include credentials or secrets."`
+	Group                string          `json:"group,omitempty" jsonschema:"Dashboard group. Reuse a matching group from list_services or supply a new name. Omit or leave blank for Ungrouped."`
+	Description          string          `json:"description,omitempty" jsonschema:"Describe the service purpose and deployment-specific context such as environment, domains, dependencies, persistent storage, and operational notes. Do not include secrets."`
+	Name                 string          `json:"name"`
+	WatchedImage         string          `json:"watched_image,omitempty" jsonschema:"Image reference to track. Omit for manual_script. Required for all other deployment modes."`
+	DeployScript         string          `json:"deploy_script,omitempty"`
+	DeploymentMode       string          `json:"deployment_mode,omitempty" jsonschema:"custom, manual_script, single_container, or postgres; defaults to custom"`
+	TemplateConfig       json.RawMessage `json:"template_config,omitempty" jsonschema:"Required for template modes; structured non-secret deployment configuration"`
+	Policy               string          `json:"policy,omitempty"`
+	CronExpr             string          `json:"cron_expr,omitempty"`
 	HealthURL            string          `json:"health_url,omitempty"`
 	PublishEnabled       *bool           `json:"publish_enabled,omitempty" jsonschema:"Opt into exposing an HTTP port through Nori's reverse proxy from the configured publish port pool (check availability with get_publish_pool). Custom/manual scripts must attach the container to $NORI_PUBLISH_NETWORK and listen on 0.0.0.0:$NORI_PUBLISH_TARGET_PORT; managed templates attach automatically."`
 	PublishContainerPort *int            `json:"publish_container_port,omitempty" jsonschema:"Container HTTP port (1..65535) to proxy to when publish_enabled is true. For single_container and postgres templates, omitting this defaults to template_config.internal_port."`

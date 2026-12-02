@@ -211,11 +211,15 @@ func TestWebPublishFormDetailAndReconcile(t *testing.T) {
 		}
 	}
 
-	// 6. Review Focus #4: out-of-range assignment renders warning on service detail page.
+	// 6. Review Focus #4: out-of-range assignment renders warning on service detail and edit pages.
 	pub.cfg.RangeStart, pub.cfg.RangeEnd = 18005, 18009
 	outRR := doGet("/services/sadoc")
 	if !strings.Contains(strings.ToLower(outRR.Body.String()), "out of range") {
 		t.Fatalf("expected out-of-range warning on service detail page")
+	}
+	outEditRR := doGet("/services/sadoc/edit")
+	if outEditRR.Code != http.StatusOK || !strings.Contains(strings.ToLower(outEditRR.Body.String()), "out of range") {
+		t.Fatalf("expected out-of-range hint on service edit page: status=%d", outEditRR.Code)
 	}
 	pub.cfg.RangeStart, pub.cfg.RangeEnd = 18000, 18009
 

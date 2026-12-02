@@ -296,10 +296,10 @@ func (e *Executor) runDeploy(svc *store.Service, deploy *store.Deployment, env [
 		return
 	}
 	log.Printf("deploy: %s %q succeeded (id=%d)", deploy.Trigger, svc.Name, deploy.ID)
-	e.finish(ctx, deploy, store.DeploySuccess, "")
 	if e.onDeploySuccess != nil {
 		e.onDeploySuccess(svc.Name)
 	}
+	e.finish(ctx, deploy, store.DeploySuccess, "")
 	e.alertSuccess(svc, deploy)
 }
 

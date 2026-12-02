@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -101,7 +102,7 @@ func main() {
 		log.Fatalf("auth: %v", err)
 	}
 
-	selfContainer := os.Getenv("NORI_SELF_CONTAINER")
+	selfContainer := detectSelfContainer()
 	pubMgr := publish.NewManager(cfg.Publish, st, dk, a, selfContainer)
 	if cfg.Publish.Enabled() {
 		ex.SetPublishNetwork(cfg.Publish.Network)
@@ -304,4 +305,19 @@ func newAdminNotifier(st *store.Store, channels []adminChannel) func(context.Con
 		}
 		return deliveryErr
 	}
+}
+
+func detectSelfContainer() string {
+	if name := strings.TrimSpace(os.Getenv("NORI_SELF_CONTAINER")); name != "" {
+		return name
+	}
+	for _, marker := range []string{"/.dockerenv", "/run/.containerenv"} {
+		if _, err := os.Stat(marker); err == nil {
+			if host, err := os.Hostname(); err == nil {
+				return strings.TrimSpace(host)
+			}
+			break
+		}
+	}
+	return ""
 }

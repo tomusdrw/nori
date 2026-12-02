@@ -48,6 +48,7 @@ func (m *Manager) handleUnauthenticated(route *routeConfig, w http.ResponseWrite
 			http.Error(w, "invalid origin", http.StatusForbidden)
 			return
 		}
+		r.Body = http.MaxBytesReader(w, r.Body, 4096)
 		if err := r.ParseForm(); err != nil {
 			http.Error(w, "invalid form", http.StatusBadRequest)
 			return
@@ -59,14 +60,14 @@ func (m *Manager) handleUnauthenticated(route *routeConfig, w http.ResponseWrite
 			loginReq = r.WithContext(auth.WithSecureCookies(r.Context()))
 		}
 		if err := m.auth.LoginPublish(w, loginReq, r.FormValue("password"), remember); err != nil {
-			renderLoginPage(w, route.serviceName, next, "Invalid credentials.")
+			renderLoginPage(w, http.StatusUnauthorized, route.serviceName, next, "Invalid credentials.")
 			return
 		}
 		http.Redirect(w, r, next, http.StatusSeeOther)
 		return
 	}
 	if acceptsHTML(r) {
-		renderLoginPage(w, route.serviceName, safePublishNext(r.URL.RequestURI()), "")
+		renderLoginPage(w, http.StatusOK, route.serviceName, safePublishNext(r.URL.RequestURI()), "")
 		return
 	}
 	http.Error(w, "authentication required", http.StatusUnauthorized)
@@ -272,10 +273,10 @@ func scrubNoriCookies(raw string) string {
 	return strings.Join(kept, "; ")
 }
 
-func renderLoginPage(w http.ResponseWriter, serviceName, next, errMsg string) {
+func renderLoginPage(w http.ResponseWriter, status int, serviceName, next, errMsg string) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
-	w.WriteHeader(http.StatusOK)
+	w.WriteHeader(status)
 	errBlock := ""
 	if errMsg != "" {
 		errBlock = fmt.Sprintf(`<p style="color:#f87171;margin:0 0 12px">%s</p>`, html.EscapeString(errMsg))

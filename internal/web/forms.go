@@ -70,14 +70,14 @@ type ServiceFormData struct {
 	TemplateConfig   string
 	TemplatePreview  string
 
-	PublishEnabled        bool
-	PublishContainerPort  int
-	PublishPort           int
-	PublishRequireAuth    bool
-	PublishPoolEnabled    bool
-	PublishPoolRange      string
-	PublishNetwork        string
-	PublishStatus         string
+	PublishEnabled       bool
+	PublishContainerPort int
+	PublishPort          int
+	PublishRequireAuth   bool
+	PublishPoolEnabled   bool
+	PublishPoolRange     string
+	PublishNetwork       string
+	PublishStatus        string
 }
 
 type ServiceDetailData struct {

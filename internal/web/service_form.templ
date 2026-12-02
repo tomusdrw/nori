@@ -136,7 +136,14 @@ templ serviceFormContent(form ServiceFormData, csrf string, isEdit bool, action 
 							Publish HTTP port through Nori
 						</label>
 						if form.PublishPort > 0 {
-							<span class="field-help">Assigned port: <code>:{ strconvItoa(form.PublishPort) }</code></span>
+							<span class="field-help">
+								Assigned port: <code>:{ strconvItoa(form.PublishPort) }</code>
+								if form.PublishStatus == "out_of_range" {
+									<span> (out of range — saving will assign a new port from { form.PublishPoolRange })</span>
+								} else if form.PublishStatus == "pool_disabled" {
+									<span> (pool disabled)</span>
+								}
+							</span>
 						} else if form.PublishPoolEnabled {
 							<span class="field-help">Assigned automatically from pool { form.PublishPoolRange } on save.</span>
 						} else {
