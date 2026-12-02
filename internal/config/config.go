@@ -3,10 +3,22 @@ package config
 import (
 	"encoding/base64"
 	"fmt"
+	"net"
 	"os"
+	"regexp"
+	"strconv"
 	"strings"
 	"time"
 )
+
+const (
+	DefaultPublishBind    = "0.0.0.0"
+	DefaultPublishNetwork = "nori-publish"
+	DefaultPublishScheme  = "http"
+	MaxPublishPoolSize    = 256
+)
+
+var validPublishNetworkName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,62}$`)
 
 type Config struct {
 	ListenAddr        string
@@ -20,6 +32,67 @@ type Config struct {
 	MonitorInterval   time.Duration
 	Twilio            TwilioConfig
 	Telegram          TelegramConfig
+	Publish           PublishConfig
+}
+
+// PublishConfig describes the pre-registered host port pool and shared bridge
+// network used for port-based HTTP service publishing.
+type PublishConfig struct {
+	RangeStart int
+	RangeEnd   int
+	Bind       string
+	Network    string
+	Scheme     string
+}
+
+func (p PublishConfig) Enabled() bool {
+	return p.RangeStart > 0 && p.RangeEnd >= p.RangeStart
+}
+
+func (p PublishConfig) Contains(port int) bool {
+	return p.Enabled() && port >= p.RangeStart && port <= p.RangeEnd
+}
+
+func (p PublishConfig) Size() int {
+	if !p.Enabled() {
+		return 0
+	}
+	return p.RangeEnd - p.RangeStart + 1
+}
+
+// ParsePublishPortRange parses an inclusive port range "<start>-<end>" or a
+// single port "<port>". Valid ports are unprivileged (1024..65535) and the
+// pool size is capped at MaxPublishPoolSize (256).
+func ParsePublishPortRange(raw string) (int, int, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return 0, 0, fmt.Errorf("publish port range is empty")
+	}
+	parts := strings.Split(raw, "-")
+	var startStr, endStr string
+	switch len(parts) {
+	case 1:
+		startStr, endStr = strings.TrimSpace(parts[0]), strings.TrimSpace(parts[0])
+	case 2:
+		startStr, endStr = strings.TrimSpace(parts[0]), strings.TrimSpace(parts[1])
+	default:
+		return 0, 0, fmt.Errorf("invalid publish port range %q (expected <port> or <start>-<end>)", raw)
+	}
+	start, err := strconv.Atoi(startStr)
+	if err != nil {
+		return 0, 0, fmt.Errorf("invalid publish port range %q: %w", raw, err)
+	}
+	end, err := strconv.Atoi(endStr)
+	if err != nil {
+		return 0, 0, fmt.Errorf("invalid publish port range %q: %w", raw, err)
+	}
+	if start < 1024 || end > 65535 || start > end {
+		return 0, 0, fmt.Errorf("publish port range %q must satisfy 1024 <= start <= end <= 65535", raw)
+	}
+	if end-start+1 > MaxPublishPoolSize {
+		return 0, 0, fmt.Errorf("publish port range %q exceeds maximum pool size of %d ports", raw, MaxPublishPoolSize)
+	}
+	return start, end, nil
 }
 
 // TwilioConfig holds optional Twilio SMS settings. When every field is empty,
@@ -108,6 +181,10 @@ func Load() (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
+	c.Publish, err = loadPublish(os.Getenv, c.ListenAddr)
+	if err != nil {
+		return Config{}, err
+	}
 	return c, nil
 }
 
@@ -122,8 +199,57 @@ func ValidateEnvironment(values map[string]string) error {
 			}
 		}
 	}
-	_, _, err := LoadNotificationChannels(func(name string) string { return values[name] })
+	get := func(name string) string { return values[name] }
+	if _, _, err := LoadNotificationChannels(get); err != nil {
+		return err
+	}
+	listenAddr := values["NORI_LISTEN"]
+	if listenAddr == "" {
+		listenAddr = ":8080"
+	}
+	_, err := loadPublish(get, listenAddr)
 	return err
+}
+
+func loadPublish(get func(string) string, listenAddr string) (PublishConfig, error) {
+	p := PublishConfig{
+		Bind:    DefaultPublishBind,
+		Network: DefaultPublishNetwork,
+		Scheme:  DefaultPublishScheme,
+	}
+	if bind := strings.TrimSpace(get("NORI_PUBLISH_BIND")); bind != "" {
+		if net.ParseIP(bind) == nil {
+			return PublishConfig{}, fmt.Errorf("NORI_PUBLISH_BIND: invalid IP address %q", bind)
+		}
+		p.Bind = bind
+	}
+	if network := strings.TrimSpace(get("NORI_PUBLISH_NETWORK")); network != "" {
+		if !validPublishNetworkName.MatchString(network) {
+			return PublishConfig{}, fmt.Errorf("NORI_PUBLISH_NETWORK: invalid network name %q", network)
+		}
+		p.Network = network
+	}
+	if scheme := strings.ToLower(strings.TrimSpace(get("NORI_PUBLISH_SCHEME"))); scheme != "" {
+		if scheme != "http" && scheme != "https" {
+			return PublishConfig{}, fmt.Errorf("NORI_PUBLISH_SCHEME must be http or https, got %q", scheme)
+		}
+		p.Scheme = scheme
+	}
+	rawRange := strings.TrimSpace(get("NORI_PUBLISH_PORT_RANGE"))
+	if rawRange == "" {
+		return p, nil
+	}
+	start, end, err := ParsePublishPortRange(rawRange)
+	if err != nil {
+		return PublishConfig{}, fmt.Errorf("NORI_PUBLISH_PORT_RANGE: %w", err)
+	}
+	p.RangeStart, p.RangeEnd = start, end
+	if _, portStr, err := net.SplitHostPort(listenAddr); err == nil {
+		if listenPort, err := strconv.Atoi(portStr); err == nil && p.Contains(listenPort) {
+			return PublishConfig{}, fmt.Errorf("NORI_PUBLISH_PORT_RANGE %q must not include NORI_LISTEN port %d", rawRange, listenPort)
+		}
+	}
+	return p, nil
 }
 
 // LoadNotificationChannels validates notification credentials independently
