@@ -23,6 +23,7 @@ on an already initialized client connection.
 | Backup storage, disks, and recovery-key tools | `internal/web/mcp_backup_admin.go` |
 | Archive transfer and restore tools | `internal/web/mcp_backup_recovery.go` |
 | Resource measurements, resource settings, and configuration revisions | `internal/web/mcp_diagnostics.go` |
+| Port-based HTTP service publishing (`get_publish_pool`, reverse proxy, cookie scrubbing) | `internal/publish/manager.go`, `internal/publish/proxy.go`, `internal/web/mcp.go` |
 | Atomic service saves and conflict detection | `internal/store/service_config.go` |
 | Bounded deployment-log reads | `internal/store/deployment_read.go` |
 | Live scheduled-service configuration | `internal/scheduler/scheduler.go`, `internal/store/schedule.go` |

@@ -63,6 +63,25 @@ templ serviceDetailContent(data ServiceDetailData, csrf string) {
 			}
 			</div>
 		}
+		if data.Service.PublishEnabled && data.Service.PublishPort > 0 {
+			<div>
+				<dt>Published HTTP</dt>
+				<dd>
+					if data.PublishStatus == "active" && data.PublishURL != "" {
+						<a href={ templ.SafeURL(data.PublishURL) } target="_blank" rel="noopener noreferrer">Open (:{ strconvItoa(data.Service.PublishPort) })</a>
+					} else {
+						<code>:{ strconvItoa(data.Service.PublishPort) }</code>
+					}
+					if data.PublishStatus == "out_of_range" {
+						<span class="service-tag">Out of range — re-save or expand pool</span>
+					} else if data.PublishStatus == "pool_disabled" {
+						<span class="service-tag">Pool disabled</span>
+					} else if data.PublishStatus == "error" {
+						<span class="service-tag">Listener error</span>
+					}
+				</dd>
+			</div>
+		}
 	</dl>
 	<div class="service-runtime">
 		<section id="logs" class="panel detail-panel log-panel service-log-panel" data-log-panel hx-request='{"timeout":8000}'>

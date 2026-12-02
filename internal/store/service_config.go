@@ -37,7 +37,16 @@ func (s *Store) preparePublishConfig(ctx context.Context, tx *sql.Tx, svc *Servi
 	if s.publishPoolStart <= 0 || s.publishPoolEnd < s.publishPoolStart {
 		return ErrPublishPoolDisabled
 	}
-	if previous != nil && previous.PublishPort != nil {
+	if svc.ID > 0 {
+		var existing sql.NullInt64
+		if err := tx.QueryRowContext(ctx, `SELECT publish_port FROM service WHERE id=?`, svc.ID).Scan(&existing); err == nil && existing.Valid {
+			port := int(existing.Int64)
+			if port >= s.publishPoolStart && port <= s.publishPoolEnd {
+				svc.PublishPort = &port
+				return nil
+			}
+		}
+	} else if previous != nil && previous.PublishPort != nil {
 		existing := *previous.PublishPort
 		if existing >= s.publishPoolStart && existing <= s.publishPoolEnd {
 			svc.PublishPort = &existing

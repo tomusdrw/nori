@@ -51,7 +51,14 @@ func renderTemplateAsCustomScript(svc *store.Service) (string, error) {
 	if plan == nil {
 		return "", fmt.Errorf("service already uses a Custom deployment script")
 	}
-	return plan.RenderCustomScript()
+	script, err := plan.RenderCustomScript()
+	if err != nil {
+		return "", err
+	}
+	if svc.PublishEnabled && !strings.Contains(script, "NORI_PUBLISH_NETWORK") {
+		script += "\nif [ -n \"${NORI_PUBLISH_NETWORK:-}\" ]; then docker network connect \"$NORI_PUBLISH_NETWORK\" \"$SERVICE\" 2>/dev/null || true; fi\n"
+	}
+	return script, nil
 }
 
 func templatePlan(svc *store.Service) (*deploytemplate.Plan, error) {

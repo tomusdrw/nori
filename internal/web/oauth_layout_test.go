@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"nori/internal/publish"
 	"nori/internal/store"
 )
 
@@ -34,7 +35,7 @@ func TestOAuthRegistrationHeadingAlignsWithFirstColumn(t *testing.T) {
 	}}}
 
 	var page bytes.Buffer
-	if err := SettingsPage("Nori", "csrf", "", false, store.MCPConfig{Enabled: true}, view, Channels{}, nil).Render(context.Background(), &page); err != nil {
+	if err := SettingsPage("Nori", "csrf", "", false, store.MCPConfig{Enabled: true}, view, Channels{}, nil, publish.PoolSnapshot{}).Render(context.Background(), &page); err != nil {
 		t.Fatal(err)
 	}
 	// Reading the bounding rect flushes layout. Headless Chromium can dump the

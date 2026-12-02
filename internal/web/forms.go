@@ -69,18 +69,29 @@ type ServiceFormData struct {
 	DeploymentMode   string
 	TemplateConfig   string
 	TemplatePreview  string
+
+	PublishEnabled        bool
+	PublishContainerPort  int
+	PublishPort           int
+	PublishRequireAuth    bool
+	PublishPoolEnabled    bool
+	PublishPoolRange      string
+	PublishNetwork        string
+	PublishStatus         string
 }
 
 type ServiceDetailData struct {
-	Service     ServiceFormData
-	State       string
-	Running     string
-	Latest      string
-	RunningFor  string
-	LastDeploy  string
-	UpdateAvail bool
-	Containers  []ContainerView
-	Deployments []DeploymentView
+	Service       ServiceFormData
+	State         string
+	Running       string
+	Latest        string
+	RunningFor    string
+	LastDeploy    string
+	UpdateAvail   bool
+	PublishURL    string
+	PublishStatus string
+	Containers    []ContainerView
+	Deployments   []DeploymentView
 }
 
 type ContainerView struct {

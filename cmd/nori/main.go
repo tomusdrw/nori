@@ -125,6 +125,7 @@ func main() {
 	term := terminalsession.New("nori", cfg.TerminalDir)
 	channels := web.Channels{Twilio: cfg.Twilio.Enabled(), Telegram: cfg.Telegram.Enabled()}
 	srv := web.NewServer(st, dk, ex, pl, a, channels, term)
+	srv.SetPublisher(pubMgr)
 	sendAdmin := adminNotifier(cfg, st)
 	var resourceNotify func(context.Context, string, string) error
 	if cfg.Telegram.Enabled() || cfg.Twilio.Enabled() {

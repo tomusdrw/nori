@@ -20,6 +20,7 @@ import (
 	"nori/internal/docker"
 	"nori/internal/executor"
 	"nori/internal/poller"
+	"nori/internal/publish"
 	"nori/internal/store"
 )
 
@@ -293,7 +294,7 @@ func TestMCPDestructiveSettingsMutationsAcceptDefaultPortEquivalence(t *testing.
 
 func TestMCPGrantManagementUncertainResultIsAnnounced(t *testing.T) {
 	var body bytes.Buffer
-	if err := SettingsPage("Nori", "csrf", "", false, store.MCPConfig{Enabled: true}, mcpSettingsView{GrantError: "Could not confirm that the connection was revoked. It may still be active."}, Channels{}, nil).Render(context.Background(), &body); err != nil {
+	if err := SettingsPage("Nori", "csrf", "", false, store.MCPConfig{Enabled: true}, mcpSettingsView{GrantError: "Could not confirm that the connection was revoked. It may still be active."}, Channels{}, nil, publish.PoolSnapshot{}).Render(context.Background(), &body); err != nil {
 		t.Fatal(err)
 	}
 	page := body.String()

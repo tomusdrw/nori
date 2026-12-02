@@ -117,6 +117,51 @@ templ serviceFormContent(form ServiceFormData, csrf string, isEdit bool, action 
 				</div>
 			</div>
 		</section>
+		if !form.IsSelf {
+			<section class="panel form-panel">
+				<div class="panel-heading">
+					<div>
+						<h2>Published HTTP port</h2>
+						if form.PublishPoolEnabled {
+							<p>Assign a persistent HTTP reverse-proxy port from Nori’s pool ({ form.PublishPoolRange }).</p>
+						} else {
+							<p>Pre-register a port pool with <code>--publish-ports</code> or <code>NORI_PUBLISH_PORT_RANGE</code> to enable publishing.</p>
+						}
+					</div>
+				</div>
+				<div class="form-grid">
+					<div class="field">
+						<label>
+							<input type="checkbox" name="publish_enabled" value="1" checked?={ form.PublishEnabled } disabled?={ !form.PublishPoolEnabled && !form.PublishEnabled }/>
+							Publish HTTP port through Nori
+						</label>
+						if form.PublishPort > 0 {
+							<span class="field-help">Assigned port: <code>:{ strconvItoa(form.PublishPort) }</code></span>
+						} else if form.PublishPoolEnabled {
+							<span class="field-help">Assigned automatically from pool { form.PublishPoolRange } on save.</span>
+						} else {
+							<span class="field-help">Publishing is currently disabled on this Nori instance.</span>
+						}
+					</div>
+					<div class="field">
+						<label for="publish-container-port">Container port</label>
+						if form.PublishContainerPort > 0 {
+							<input id="publish-container-port" type="number" min="1" max="65535" name="publish_container_port" value={ strconvItoa(form.PublishContainerPort) } placeholder="8765"/>
+						} else {
+							<input id="publish-container-port" type="number" min="1" max="65535" name="publish_container_port" value="" placeholder="8765"/>
+						}
+						<span class="field-help">HTTP port inside the container (must bind <code>0.0.0.0</code>). For templates, leave blank to use <code>internal_port</code>. Custom scripts receive <code>$NORI_PUBLISH_NETWORK</code>, <code>$NORI_PUBLISH_PORT</code>, and <code>$NORI_PUBLISH_TARGET_PORT</code>.</span>
+					</div>
+					<div class="field">
+						<label>
+							<input type="checkbox" name="publish_require_auth" value="1" checked?={ form.PublishRequireAuth }/>
+							Require Nori login
+						</label>
+						<span class="field-help">Protects the published port with Nori’s admin login and scrubs Nori cookies before forwarding upstream.</span>
+					</div>
+				</div>
+			</section>
+		}
 
 		<div class="editor-grid">
 		<section class="panel editor-panel" data-deployment-mode-panel="custom,manual_script" hidden?={ !form.IsSelf && form.DeploymentMode != "custom" && !form.ManualScript }>
