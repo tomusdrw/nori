@@ -43,7 +43,9 @@ jobs:
         run: go vet ./...
 
       - name: Build
-        run: go build ./...
+        run: |
+          go build ./...
+          CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build ./...
 
       - name: Test
         run: go test -race ./...
@@ -81,11 +83,16 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
+      # QEMU is only needed for the runtime stage's `apk add`; the Go binary
+      # is cross-compiled natively on the build platform.
+      - uses: docker/setup-qemu-action@v4
+
       - uses: docker/setup-buildx-action@v4
 
       - uses: docker/build-push-action@v7
         with:
           context: .
+          platforms: linux/amd64,linux/arm64
           push: false
           # Read-only: PR builds must not evict docker-publish.yml's cache.
           cache-from: type=gha
