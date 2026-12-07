@@ -93,7 +93,7 @@ func (s *Scheduler) reload(ctx context.Context) error {
 				}
 				return
 			}
-			if current.Policy != store.PolicyScheduled || current.CronExpr != expr {
+			if current.ManuallyStopped || current.Policy != store.PolicyScheduled || current.CronExpr != expr {
 				return
 			}
 			log.Printf("scheduler: triggering deploy for %q", svcName)

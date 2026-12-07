@@ -156,9 +156,22 @@ func (e *Executor) Deploy(ctx context.Context, serviceID int64, trigger string) 
 	mu.Lock()
 	defer mu.Unlock()
 
+	release, err := e.claimServiceOperation(ctx, serviceID)
+	if err != nil {
+		return 0, err
+	}
+	background := false
+	defer func() {
+		if !background {
+			release()
+		}
+	}()
 	svc, err := e.store.GetService(ctx, serviceID)
 	if err != nil {
 		return 0, err
+	}
+	if svc.ManuallyStopped && trigger != store.TriggerManual {
+		return 0, errors.New("service was manually stopped")
 	}
 	isTemplate := false
 	switch svc.DeploymentMode {
@@ -174,16 +187,6 @@ func (e *Executor) Deploy(ctx context.Context, serviceID int64, trigger string) 
 	if isTemplate && svc.IsSelf {
 		return 0, errors.New("the launcher-managed self-service cannot use a deployment template")
 	}
-	release, err := e.claimServiceOperation(ctx, serviceID)
-	if err != nil {
-		return 0, err
-	}
-	background := false
-	defer func() {
-		if !background {
-			release()
-		}
-	}()
 	if !isTemplate {
 		if err := ValidateScript(ctx, svc.DeployScript); err != nil {
 			return 0, err

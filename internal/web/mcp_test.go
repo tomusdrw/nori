@@ -15,6 +15,7 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"nori/internal/docker"
+	"nori/internal/executor"
 	"nori/internal/mcpauth"
 	"nori/internal/store"
 )
@@ -41,7 +42,7 @@ func TestMCPServiceLifecycleAndScopes(t *testing.T) {
 	}
 	defer st.Close()
 	dk := &docker.Fake{Containers: map[string][]docker.Container{"app": {{ID: "c1", State: "running"}}}}
-	s := &Server{store: st, docker: dk}
+	s := &Server{store: st, docker: dk, executor: executor.New(st, nil, nil, 0)}
 	handler := s.newMCPHandler()
 	var scopes atomic.Value
 	scopes.Store("nori:read nori:write nori:secrets")
@@ -335,11 +336,37 @@ func TestMCPServiceLifecycleAndScopes(t *testing.T) {
 			t.Fatalf("description after partial update = %s, want %q", data, description)
 		}
 	}
+	scopes.Store("nori:read")
+	call("stop_service", args, true)
+	scopes.Store("nori:read nori:write")
 	call("stop_service", args, false)
+	checkStopped := func(want bool) {
+		t.Helper()
+		result := call("get_service", args, false)
+		data, _ := json.Marshal(result.StructuredContent)
+		var decoded struct {
+			Service struct {
+				Stopped *bool `json:"manually_stopped"`
+			}
+		}
+		if err := json.Unmarshal(data, &decoded); err != nil || decoded.Service.Stopped == nil || *decoded.Service.Stopped != want {
+			t.Fatalf("expected manually_stopped=%t in get_service", want)
+		}
+	}
+	scopes.Store("nori:read")
+	checkStopped(true)
+	call("start_service", args, true)
+	checkStopped(true)
+	scopes.Store("nori:read nori:write nori:secrets")
 	if dk.Containers["app"][0].State != "exited" {
 		t.Fatal("container not stopped")
 	}
+	dk.Err = io.ErrUnexpectedEOF
+	call("start_service", args, true)
+	dk.Err = nil
+	checkStopped(true)
 	call("start_service", args, false)
+	checkStopped(false)
 	if dk.Containers["app"][0].State != "running" {
 		t.Fatal("container not started")
 	}

@@ -29,6 +29,7 @@ type Service struct {
 	Policy               Policy
 	CronExpr             string
 	DeployScript         string
+	ManuallyStopped      bool `json:"manually_stopped"`
 	IsSelf               bool
 	HealthURL            string
 	DeploymentMode       DeploymentMode

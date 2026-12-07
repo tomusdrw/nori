@@ -105,3 +105,33 @@ func TestDeleteServiceCascadesToDeployments(t *testing.T) {
 		t.Errorf("deleting a service left %d orphaned deployment(s), want 0", orphans)
 	}
 }
+
+func TestManualStopMigrationKeepsExistingServiceMonitored(t *testing.T) {
+	ctx := context.Background()
+	db := t.TempDir() + "/legacy.db"
+	key := make([]byte, 32)
+	st, err := Open(db, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc := &Service{Name: "worker", Policy: PolicyManual}
+	if err := st.CreateService(ctx, svc); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.db.Exec("ALTER TABLE service DROP COLUMN manually_stopped"); err != nil {
+		t.Fatal(err)
+	}
+	st.Close()
+	st, err = Open(db, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	current, err := st.GetService(ctx, svc.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if current.ManuallyStopped {
+		t.Fatal("migration silenced an existing service")
+	}
+}
