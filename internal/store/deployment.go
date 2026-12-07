@@ -27,7 +27,19 @@ const (
 func (s *Store) CreateDeployment(ctx context.Context, d *Deployment) error {
 	now := time.Now().UTC()
 	d.StartedAt = now
-	res, err := s.db.ExecContext(ctx,
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	// Accepting a manual deployment resumes monitoring even if its script later fails.
+	// Persist that intent together with the deployment record.
+	if d.Trigger == TriggerManual {
+		if _, err := tx.ExecContext(ctx, `UPDATE service SET manually_stopped=0 WHERE id=? AND manually_stopped=1`, d.ServiceID); err != nil {
+			return err
+		}
+	}
+	res, err := tx.ExecContext(ctx,
 		`INSERT INTO deployment (service_id, trigger, target_digest, status, started_at, finished_at, log)
 		 VALUES (?,?,?,?,?,?,?)`,
 		d.ServiceID, d.Trigger, d.TargetDigest, d.Status, d.StartedAt.Unix(), nil, d.Log)
@@ -35,7 +47,10 @@ func (s *Store) CreateDeployment(ctx context.Context, d *Deployment) error {
 		return err
 	}
 	d.ID, err = res.LastInsertId()
-	return err
+	if err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func (s *Store) UpdateDeployment(ctx context.Context, d *Deployment) error {

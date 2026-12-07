@@ -1396,3 +1396,40 @@ type funcRunner struct {
 func (f *funcRunner) Run(ctx context.Context, script string, env []string, stdout, stderr io.Writer) error {
 	return f.run(ctx, script, env, stdout, stderr)
 }
+
+func TestManualStopSkipsAutomaticDeploymentsUntilManualDeploy(t *testing.T) {
+	st := openTestStore(t)
+	ctx := context.Background()
+	svc := &store.Service{Name: "worker", WatchedImage: "img", Policy: store.PolicyImmediate, DeployScript: "true"}
+	if err := st.CreateService(ctx, svc); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SetManuallyStopped(ctx, svc.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	lookupErr := errors.New("registry unavailable")
+	ex := New(st, &fakeRunner{}, func(context.Context, string) (string, error) { return "sha256:new", lookupErr }, 0)
+	if _, err := ex.Deploy(ctx, svc.ID, store.TriggerManual); !errors.Is(err, lookupErr) {
+		t.Fatalf("expected registry error, got %v", err)
+	}
+	stopped, err := st.GetService(ctx, svc.ID)
+	if err != nil || !stopped.ManuallyStopped {
+		t.Fatalf("rejected manual deployment cleared stop: %v", err)
+	}
+	lookupErr = nil
+	for _, trigger := range []string{store.TriggerAuto, store.TriggerScheduled} {
+		if _, err := ex.Deploy(ctx, svc.ID, trigger); err == nil {
+			t.Fatalf("%s deployment accepted while stopped", trigger)
+		}
+	}
+	assertNoDeployments(t, st, svc.ID)
+	id, err := ex.Deploy(ctx, svc.ID, store.TriggerManual)
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitForSuccess(t, st, ctx, id)
+	current, err := st.GetService(ctx, svc.ID)
+	if err != nil || current.ManuallyStopped {
+		t.Fatalf("manual deployment did not resume service: %v", err)
+	}
+}

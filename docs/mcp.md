@@ -460,3 +460,9 @@ reauthorization with the intended native or backend MCP clients. Add browser
 coverage at narrow/wide viewports, including long untrusted client names and
 redirect URLs. Arrange a focused independent review of the built-in OAuth
 boundaries; test-suite success alone is not an external audit.
+
+## Manually stopped services
+
+Use `stop_service` to stop the containers and suspend outage alerts, startup checks after Nori updates, and automatic or scheduled deployments. The state survives restarts. A successful `start_service` or an accepted manual `deploy_service` resumes monitoring and enables the configured deployment policy. These operations require `nori:write`. Inspect `manually_stopped` through `list_services` or `get_service` with `nori:read`.
+
+The stop flag records an operator action. Keep it independent of Docker container state, temporary stops during backups, and service configuration revisions. A rejected deployment or failed Start leaves the flag in place.

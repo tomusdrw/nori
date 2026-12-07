@@ -117,3 +117,30 @@ func TestRecentLogsLimitsDashboardPreview(t *testing.T) {
 		t.Fatalf("recent logs = %q", logs)
 	}
 }
+
+func TestServiceDetailManualStopAndStart(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "nori.db"), make([]byte, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	svc := &store.Service{Name: "worker", Policy: store.PolicyManual}
+	if err := st.CreateService(context.Background(), svc); err != nil {
+		t.Fatal(err)
+	}
+	ex := executor.New(st, nil, nil, 0)
+	hash, _ := auth.HashPassword("test")
+	a, _ := auth.New(hash, make([]byte, 32))
+	dk := &docker.Fake{Containers: map[string][]docker.Container{"worker": {{Name: "worker", State: "running"}}}}
+	srv := NewServer(st, dk, ex, poller.New(st, nil, ex, 0), a, Channels{})
+	cookies := loginCookies(t, srv)
+	const path = "/services/worker"
+	token := csrfFromBody(getAuthed(t, srv, cookies, path))
+	for _, action := range []string{"stop", "start"} {
+		postAuthed(t, srv, cookies, path+"/"+action, "csrf_token="+token)
+		body := getAuthed(t, srv, cookies, path)
+		if strings.Contains(body, "Manually stopped.") != (action == "stop") {
+			t.Fatalf("incorrect service detail after %s", action)
+		}
+	}
+}

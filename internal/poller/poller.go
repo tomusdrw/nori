@@ -75,7 +75,7 @@ func (p *Poller) Tick(ctx context.Context) {
 		p.mu.Lock()
 		prev := p.cache[svc.Name]
 		p.cache[svc.Name] = digest
-		if svc.Policy != store.PolicyImmediate {
+		if svc.ManuallyStopped || svc.Policy != store.PolicyImmediate {
 			delete(p.pending, svc.ID)
 		} else if prev != "" && prev != digest {
 			p.pending[svc.ID] = digest
