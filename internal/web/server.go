@@ -929,49 +929,50 @@ func (s *Server) handleDeploy(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleStart(w http.ResponseWriter, r *http.Request) {
-	name := chi.URLParam(r, "name")
-	if s.backups != nil {
-		svc, err := s.getServiceByName(w, r)
-		if err != nil {
-			return
-		}
-		release, err := s.executor.BeginServiceOperation(r.Context(), svc.ID)
-		if err != nil {
-			http.Error(w, err.Error(), http.StatusConflict)
-			return
-		}
-		defer release()
-	}
-	if err := s.docker.StartByService(r.Context(), name); err != nil {
-		log.Printf("service: start %q failed: %v", name, err)
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
-	}
-	log.Printf("service: started %q", name)
-	http.Redirect(w, r, "/services/"+name, http.StatusSeeOther)
+	s.handleContainerControl(w, r, false)
 }
 
 func (s *Server) handleStop(w http.ResponseWriter, r *http.Request) {
-	name := chi.URLParam(r, "name")
-	if s.backups != nil {
-		svc, err := s.getServiceByName(w, r)
-		if err != nil {
-			return
-		}
-		release, err := s.executor.BeginServiceOperation(r.Context(), svc.ID)
-		if err != nil {
-			http.Error(w, err.Error(), http.StatusConflict)
-			return
-		}
-		defer release()
-	}
-	if err := s.docker.StopByService(r.Context(), name); err != nil {
-		log.Printf("service: stop %q failed: %v", name, err)
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+	s.handleContainerControl(w, r, true)
+}
+
+func (s *Server) handleContainerControl(w http.ResponseWriter, r *http.Request, stop bool) {
+	svc, err := s.getServiceByName(w, r)
+	if err != nil {
 		return
 	}
-	log.Printf("service: stopped %q", name)
-	http.Redirect(w, r, "/services/"+name, http.StatusSeeOther)
+	action := "start"
+	if stop {
+		action = "stop"
+	}
+	status, err := s.controlContainers(r.Context(), svc, stop)
+	if err != nil {
+		log.Printf("service: %s %q failed: %v", action, svc.Name, err)
+		http.Error(w, err.Error(), status)
+		return
+	}
+	log.Printf("service: %s %q succeeded", action, svc.Name)
+	http.Redirect(w, r, "/services/"+svc.Name, http.StatusSeeOther)
+}
+
+func (s *Server) controlContainers(ctx context.Context, svc *store.Service, stop bool) (int, error) {
+	release, err := s.executor.BeginServiceOperation(ctx, svc.ID)
+	if err != nil {
+		return http.StatusConflict, err
+	}
+	defer release()
+	if stop {
+		err = s.docker.StopByService(ctx, svc.Name)
+	} else {
+		err = s.docker.StartByService(ctx, svc.Name)
+	}
+	if err != nil {
+		return http.StatusInternalServerError, err
+	}
+	if err := s.store.SetManuallyStopped(context.WithoutCancel(ctx), svc.ID, stop); err != nil {
+		return http.StatusInternalServerError, err
+	}
+	return http.StatusOK, nil
 }
 
 func (s *Server) handleServiceDetail(w http.ResponseWriter, r *http.Request) {
@@ -1171,7 +1172,7 @@ func (s *Server) buildDetail(ctx context.Context, svc *store.Service) (ServiceDe
 		lastDeploy = deployedAgo(deploys[0].StartedAt, time.Now())
 	}
 	return ServiceDetailData{
-		Service: form, State: state, Running: shortDigest(running), Latest: shortDigest(latest),
+		ManuallyStopped: svc.ManuallyStopped, Service: form, State: state, Running: shortDigest(running), Latest: shortDigest(latest),
 		RunningFor: runningFor(cs, time.Now()), LastDeploy: lastDeploy,
 		UpdateAvail: svc.DeploymentMode != store.DeploymentModeManualScript && running != "" && latest != "" && running != latest,
 		Containers:  cviews, Deployments: dviews,

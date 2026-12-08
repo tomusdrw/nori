@@ -206,8 +206,8 @@ func (s *Server) newMCPHandler() http.Handler {
 		}
 		return s.publisher.PoolSnapshot(ctx)
 	})
-	addNoriTool(s, server, "list_services", "List service configurations, dashboard group names, icon URLs, and publish settings without environment values.", mcpauth.ScopeRead, func(ctx context.Context, _ struct{}) (any, error) { return s.store.ListServices(ctx) })
-	addNoriTool(s, server, "get_service", "Get a service configuration, including its dashboard icon URL, publish settings and live publish_status, and its containers; environment values are redacted except when they are substrings of container IDs, names or digests.", mcpauth.ScopeRead, func(ctx context.Context, in mcpID) (any, error) {
+	addNoriTool(s, server, "list_services", "List service configurations, manually_stopped state, dashboard group names, icon URLs, and publish settings without environment values.", mcpauth.ScopeRead, func(ctx context.Context, _ struct{}) (any, error) { return s.store.ListServices(ctx) })
+	addNoriTool(s, server, "get_service", "Get a service configuration, including manually_stopped, its dashboard icon URL, publish settings and live publish_status, and its containers; environment values are redacted except when they are substrings of container IDs, names or digests.", mcpauth.ScopeRead, func(ctx context.Context, in mcpID) (any, error) {
 		svc, err := s.mcpService(ctx, in.ServiceID, false)
 		if err != nil {
 			return nil, err
@@ -364,17 +364,15 @@ func (s *Server) newMCPHandler() http.Handler {
 		return svc, nil
 	})
 	for _, action := range []string{"delete", "start", "stop", "deploy"} {
-		addNoriTool(s, server, action+"_service", map[string]string{"delete": "Delete service configuration and deployment history; does not remove containers.", "start": "Start existing containers belonging to a service.", "stop": "Stop all containers belonging to a service.", "deploy": "Run the configured template or deployment script asynchronously. For blue-green templates, switch traffic only after candidate readiness passes. Returns the deployment ID."}[action], mcpauth.ScopeWrite, func(ctx context.Context, in mcpID) (any, error) {
+		addNoriTool(s, server, action+"_service", map[string]string{
+			"delete": "Delete service configuration and deployment history; does not remove containers.",
+			"start":  "Start existing service containers and resume monitoring and automatic deployments.",
+			"stop":   "Stop service containers and persist manually_stopped to suspend outage alerts, update startup checks, and automatic deployments until start_service or deploy_service.",
+			"deploy": "Run the configured template or deployment script asynchronously. Accepting the deployment resumes a manually stopped service and returns the deployment ID. Blue-green templates switch traffic after the candidate passes readiness checks.",
+		}[action], mcpauth.ScopeWrite, func(ctx context.Context, in mcpID) (any, error) {
 			svc, err := s.mcpService(ctx, in.ServiceID, true)
 			if err != nil {
 				return nil, err
-			}
-			if s.backups != nil && (action == "start" || action == "stop") {
-				release, err := s.executor.BeginServiceOperation(ctx, svc.ID)
-				if err != nil {
-					return nil, err
-				}
-				defer release()
 			}
 			switch action {
 			case "delete":
@@ -382,10 +380,8 @@ func (s *Server) newMCPHandler() http.Handler {
 				if err == nil {
 					s.reconcilePublish(ctx)
 				}
-			case "start":
-				err = s.docker.StartByService(ctx, svc.Name)
-			case "stop":
-				err = s.docker.StopByService(ctx, svc.Name)
+			case "start", "stop":
+				_, err = s.controlContainers(ctx, svc, action == "stop")
 			case "deploy":
 				id, e := s.executor.Deploy(ctx, svc.ID, store.TriggerManual)
 				if e != nil {

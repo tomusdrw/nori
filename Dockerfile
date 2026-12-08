@@ -10,7 +10,7 @@ ARG TARGETOS TARGETARCH
 RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -o /nori ./cmd/nori
 
 # Runtime stage
-FROM alpine:3.21
+FROM alpine:3.21.10
 RUN apk add --no-cache bash ca-certificates docker-cli tmux
 COPY --from=build /nori /usr/local/bin/nori
 EXPOSE 8080

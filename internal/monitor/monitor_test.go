@@ -507,3 +507,104 @@ func TestCheckAfterRestartWaitsForServiceHealth(t *testing.T) {
 		t.Fatalf("temporary startup outage should send no alert: %+v", n.events)
 	}
 }
+
+func TestManuallyStoppedServiceAcrossRestart(t *testing.T) {
+	ctx := context.Background()
+	db := t.TempDir() + "/test.db"
+	key := make([]byte, 32)
+	st, err := store.Open(db, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc := &store.Service{Name: "worker", Policy: store.PolicyManual}
+	if err := st.CreateService(ctx, svc); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SetManuallyStopped(ctx, svc.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	st.Close()
+	st, err = store.Open(db, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	n := &capturingNotifier{}
+	m := New(st, &docker.Fake{}, n, time.Millisecond)
+	check, cancel := context.WithTimeout(ctx, 150*time.Millisecond)
+	defer cancel()
+	if summary := m.CheckAfterRestart(check); summary != "" {
+		t.Fatal(summary)
+	}
+	m.Tick(ctx)
+	m.Tick(ctx)
+	if len(n.events) != 0 {
+		t.Fatalf("unexpected alerts while stopped: %v", n.events)
+	}
+	if err := st.SetManuallyStopped(ctx, svc.ID, false); err != nil {
+		t.Fatal(err)
+	}
+	m.Tick(ctx)
+	m.Tick(ctx)
+	if len(n.events) != 1 || n.events[0].Kind != "down" {
+		t.Fatalf("expected outage after resume: %v", n.events)
+	}
+}
+
+func TestCheckAfterRestartHonorsStopDuringHealthChecks(t *testing.T) {
+	st := openTestStore(t)
+	ctx := context.Background()
+	svc := &store.Service{Name: "worker", Policy: store.PolicyManual}
+	var requests atomic.Int32
+	probe := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if requests.Add(1) == 1 {
+			if err := st.SetManuallyStopped(ctx, svc.ID, true); err != nil {
+				t.Error(err)
+			}
+		}
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	defer probe.Close()
+	svc.HealthURL = probe.URL
+	if err := st.CreateService(ctx, svc); err != nil {
+		t.Fatal(err)
+	}
+	dk := &docker.Fake{Containers: map[string][]docker.Container{svc.Name: {{State: "running"}}}}
+	m := New(st, dk, &capturingNotifier{}, time.Millisecond)
+	check, cancel := context.WithTimeout(ctx, 250*time.Millisecond)
+	defer cancel()
+	if summary := m.CheckAfterRestart(check); summary != "" {
+		t.Fatal(summary)
+	}
+	if got := requests.Load(); got != 1 {
+		t.Fatalf("sent %d probes, want one", got)
+	}
+}
+
+func TestManualStopDuringSecondFailedProbeSuppressesAlert(t *testing.T) {
+	st := openTestStore(t)
+	ctx := context.Background()
+	svc := &store.Service{Name: "worker", Policy: store.PolicyManual}
+	var requests atomic.Int32
+	probe := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if requests.Add(1) == 2 {
+			if err := st.SetManuallyStopped(ctx, svc.ID, true); err != nil {
+				t.Error(err)
+			}
+		}
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	defer probe.Close()
+	svc.HealthURL = probe.URL
+	if err := st.CreateService(ctx, svc); err != nil {
+		t.Fatal(err)
+	}
+	dk := &docker.Fake{Containers: map[string][]docker.Container{svc.Name: {{State: "running"}}}}
+	n := &capturingNotifier{}
+	m := New(st, dk, n, time.Millisecond)
+	m.Tick(ctx)
+	m.Tick(ctx)
+	if len(n.events) != 0 {
+		t.Fatalf("sent an alert after Stop: %v", n.events)
+	}
+}

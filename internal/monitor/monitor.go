@@ -67,58 +67,73 @@ func (m *Monitor) Run(ctx context.Context) {
 // any remaining problems. Call it before Run starts using the same monitor
 // so an outage already counted here does not trigger an individual alert.
 func (m *Monitor) CheckAfterRestart(ctx context.Context) string {
-	svcs, err := m.store.ListServices(ctx)
-	if err != nil {
-		return "Nori restarted, but the service list could not be loaded: " + err.Error()
-	}
-	issues := make([]string, len(svcs))
-	for i, svc := range svcs {
-		issues[i] = svc.Name + " (health check did not finish)"
-	}
-
+	// Refresh the service list on every pass because Start and Stop are
+	// available while the replacement is waiting for services to recover.
+	var issues map[int64]string
+	var problems []string
 	ticker := time.NewTicker(min(m.interval, 5*time.Second))
 	defer ticker.Stop()
 	for {
-		for i, svc := range svcs {
-			if ctx.Err() != nil {
+		svcs, err := m.store.ListServices(ctx)
+		if err != nil {
+			if ctx.Err() != nil && len(problems) > 0 {
 				break
 			}
-			health, err := m.observe(ctx, svc, true)
-			if ctx.Err() != nil {
-				break
-			}
-			switch {
-			case err != nil:
-				log.Printf("monitor: list containers for %q: %v", svc.Name, err)
-				issues[i] = svc.Name + " (container status unavailable)"
-			case health.up:
-				issues[i] = ""
-			default:
-				issues[i] = svc.Name
-			}
+			return "Nori restarted, but the service list could not be loaded: " + err.Error()
 		}
-		var problems []string
-		for _, issue := range issues {
+		current := make(map[int64]string)
+		problems = nil
+		for _, svc := range svcs {
+			if svc.ManuallyStopped {
+				continue
+			}
+			issue, checked := issues[svc.ID]
+			if !checked {
+				issue = svc.Name + " (health check did not finish)"
+			}
+			issue = m.startupIssue(ctx, svc, issue)
+			current[svc.ID] = issue
 			if issue != "" {
 				problems = append(problems, issue)
 			}
 		}
+		issues = current
 		if len(problems) == 0 {
 			return ""
 		}
 		select {
 		case <-ctx.Done():
-			for i, issue := range issues {
-				if issue != "" {
-					// A healthy observation resets the episode and permits
-					// an individual alert for a later outage.
-					m.states[svcs[i].ID] = serviceState{consecutiveDown: 2}
-				}
-			}
-			return "Nori restarted, but these services did not pass startup checks: " + strings.Join(problems, ", ")
 		case <-ticker.C:
+			continue
+		}
+		break
+	}
+	for id, issue := range issues {
+		if issue != "" {
+			// A healthy observation permits an individual alert for a later outage.
+			m.states[id] = serviceState{consecutiveDown: 2}
 		}
 	}
+	return "Nori restarted, but these services did not pass startup checks: " + strings.Join(problems, ", ")
+}
+
+// Keep the last observation when the startup deadline interrupts a probe.
+func (m *Monitor) startupIssue(ctx context.Context, svc *store.Service, previous string) string {
+	if ctx.Err() != nil {
+		return previous
+	}
+	health, err := m.observe(ctx, svc, true)
+	if ctx.Err() != nil {
+		return previous
+	}
+	if err != nil {
+		log.Printf("monitor: list containers for %q: %v", svc.Name, err)
+		return svc.Name + " (container status unavailable)"
+	}
+	if health.up {
+		return ""
+	}
+	return svc.Name
 }
 
 type serviceHealth struct {
@@ -163,6 +178,10 @@ func (m *Monitor) Tick(ctx context.Context) {
 		if ctx.Err() != nil {
 			return
 		}
+		if svc.ManuallyStopped {
+			delete(m.states, svc.ID)
+			continue
+		}
 		health, err := m.observe(ctx, svc, false)
 		if err != nil {
 			log.Printf("monitor: list containers for %q: %v", svc.Name, err)
@@ -179,6 +198,19 @@ func (m *Monitor) Tick(ctx context.Context) {
 		digest := shortDigest(firstDigest)
 
 		st := m.states[svc.ID]
+		// Stop can finish while a probe is in flight. Refresh operator intent
+		// before an observation can emit a down or recovery notification.
+		if (!health.up && st.consecutiveDown == 1) || (health.up && st.downAlertSent) {
+			current, err := m.store.GetService(ctx, svc.ID)
+			if err != nil {
+				log.Printf("monitor: refresh service %q before notification: %v", svc.Name, err)
+				continue
+			}
+			if current.ManuallyStopped {
+				delete(m.states, svc.ID)
+				continue
+			}
+		}
 		now := time.Now().UTC()
 
 		if health.up {

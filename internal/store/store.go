@@ -55,6 +55,7 @@ CREATE TABLE IF NOT EXISTS service (
 	deployment_mode TEXT NOT NULL DEFAULT 'custom',
 	template_config TEXT NOT NULL DEFAULT '{}',
 	config_version INTEGER NOT NULL DEFAULT 1,
+	manually_stopped INTEGER NOT NULL DEFAULT 0,
 	publish_enabled INTEGER NOT NULL DEFAULT 0,
 	publish_container_port INTEGER NOT NULL DEFAULT 0,
 	publish_port INTEGER,
@@ -138,6 +139,7 @@ func migrate(db *sql.DB) error {
 	hasHealth := false
 	hasDeploymentMode := false
 	hasTemplateConfig := false
+	hasManuallyStopped := false
 	hasConfigVersion := false
 	hasPublishEnabled := false
 	hasPublishContainerPort := false
@@ -168,6 +170,9 @@ func migrate(db *sql.DB) error {
 		}
 		if name == "template_config" {
 			hasTemplateConfig = true
+		}
+		if name == "manually_stopped" {
+			hasManuallyStopped = true
 		}
 		if name == "config_version" {
 			hasConfigVersion = true
@@ -215,6 +220,11 @@ func migrate(db *sql.DB) error {
 	}
 	if !hasTemplateConfig {
 		if _, err := db.Exec(`ALTER TABLE service ADD COLUMN template_config TEXT NOT NULL DEFAULT '{}'`); err != nil {
+			return err
+		}
+	}
+	if !hasManuallyStopped {
+		if _, err := db.Exec(`ALTER TABLE service ADD COLUMN manually_stopped INTEGER NOT NULL DEFAULT 0`); err != nil {
 			return err
 		}
 	}

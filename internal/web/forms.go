@@ -81,17 +81,18 @@ type ServiceFormData struct {
 }
 
 type ServiceDetailData struct {
-	Service       ServiceFormData
-	State         string
-	Running       string
-	Latest        string
-	RunningFor    string
-	LastDeploy    string
-	UpdateAvail   bool
-	PublishURL    string
-	PublishStatus string
-	Containers    []ContainerView
-	Deployments   []DeploymentView
+	ManuallyStopped bool
+	Service         ServiceFormData
+	State           string
+	Running         string
+	Latest          string
+	RunningFor      string
+	LastDeploy      string
+	UpdateAvail     bool
+	PublishURL      string
+	PublishStatus   string
+	Containers      []ContainerView
+	Deployments     []DeploymentView
 }
 
 type ContainerView struct {

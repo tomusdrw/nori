@@ -387,6 +387,13 @@ their state and logs in either script mode. Monitoring also applies to manual
 services. A successful one-off script that leaves no running labeled container
 can trigger a service-down alert after two consecutive monitoring checks.
 
+Use **Stop** in Nori or `stop_service` through MCP to mark downtime as intentional.
+Nori remembers this across restarts, skips the service when checking an update,
+and suspends outage alerts and automatic deployments, including scheduled ones.
+**Start** or an accepted manual deployment resumes monitoring and the configured
+deployment policy. For a service stopped before upgrading to this feature,
+use **Stop** once to record that intention.
+
 Both script modes receive `$SERVICE`, `$ENV_FILE`, and the service's environment
 variables. Nori supplies the three image variables only for image deployments.
 
