@@ -44,6 +44,11 @@ type Container struct {
 func DigestForImage(containers []Container, image string) string {
 	want := repository(image)
 	for _, container := range containers {
+		// During a managed deployment the router and both app versions can
+		// share a repository. The promoted app has a stable name after cutover.
+		if container.Labels["nori.template"] == "1" && container.Name != "nori-"+container.Labels["nori.service-id"]+"-app" {
+			continue
+		}
 		if repository(container.Image) == want {
 			return container.Digest
 		}
@@ -108,7 +113,7 @@ func (r *realClient) ListByService(ctx context.Context, service string) ([]Conta
 		startedAt := time.Time{}
 		health := ""
 		exitCode := 0
-		var labels map[string]string
+		labels := c.Labels
 		var networkIPs map[string]string
 		if inspect, err := r.cli.ContainerInspect(ctx, c.ID); err == nil {
 			if inspect.State != nil {

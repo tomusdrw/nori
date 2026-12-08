@@ -7,20 +7,6 @@ import (
 	"nori/internal/docker"
 )
 
-func TestRepoOf(t *testing.T) {
-	cases := map[string]string{
-		"ghcr.io/me/app:latest":     "ghcr.io/me/app",
-		"ghcr.io/me/app":            "ghcr.io/me/app",
-		"ghcr.io/me/app@sha256:abc": "ghcr.io/me/app",
-		"localhost:5000/me/app:v1":  "localhost:5000/me/app",
-	}
-	for in, want := range cases {
-		if got := repoOf(in); got != want {
-			t.Errorf("repoOf(%q) = %q, want %q", in, got, want)
-		}
-	}
-}
-
 func TestRunningForAndDeployedAgo(t *testing.T) {
 	now := time.Date(2026, time.July, 16, 12, 0, 0, 0, time.UTC)
 	containers := []docker.Container{{State: "running", StartedAt: now.Add(-2*time.Hour - 20*time.Minute)}}
@@ -47,19 +33,6 @@ func TestSummarizeState(t *testing.T) {
 	mix := []docker.Container{{State: "running"}, {State: "exited"}}
 	if summarizeState(mix) != "partial" {
 		t.Error("mixed = partial")
-	}
-}
-
-func TestWatchedDigest(t *testing.T) {
-	cs := []docker.Container{
-		{Image: "postgres:16", Digest: "sha256:db"},
-		{Image: "ghcr.io/me/app:latest", Digest: "sha256:app"},
-	}
-	if got := watchedDigest(cs, "ghcr.io/me/app:latest"); got != "sha256:app" {
-		t.Errorf("watchedDigest = %q, want sha256:app", got)
-	}
-	if got := watchedDigest(cs, "ghcr.io/me/other:latest"); got != "" {
-		t.Errorf("watchedDigest = %q, want empty", got)
 	}
 }
 

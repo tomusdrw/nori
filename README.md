@@ -190,6 +190,9 @@ regenerating its secrets, so the same command repairs a first boot that failed
 because port 8080 was already in use. These settings are retained for every
 self-update.
 
+For applications deployed through Nori, the [nginx-proxy setup guide](internal/web/nginx-proxy.md)
+includes a maintenance page for domains served by custom deployment scripts.
+
 The image ships `bash`, `tmux`, and the `docker` CLI so your deploy scripts,
 launcher, and browser terminal can call Docker against the host daemon through
 the mounted socket.
@@ -336,11 +339,45 @@ attach-only: it must already exist and is never created or deleted by Nori.
 Environment values travel to Docker through its API boundary and never appear
 in the preview, deployment output, or MCP responses.
 
+#### Blue-green updates behind nginx-proxy
+
+Set `proxy.blue_green` in either managed template. Use the existing Docker
+network shared with nginx-proxy and a readiness command that runs inside the
+candidate container. The application must listen on its container interface.
+Call `get_nginx_proxy_guide` through MCP for a complete `create_service`
+example and the nginx configuration for custom-script services. The same
+[setup guide](internal/web/nginx-proxy.md) is available in this repository.
+
+Nori creates an nginx router container as the stable backend for that domain.
+Each new app starts without a public route. After readiness passes, Nori
+switches new requests to it and gives old proxy workers up to ten seconds to
+finish existing requests before retiring the previous app. Longer requests
+and persistent connections can close at the end of that interval. Both app
+versions must be able to run together against their shared data and schema.
+If the router cannot reach its upstream, it returns a small HTML page with
+HTTP `503`, `Retry-After: 10`, and `Cache-Control: no-store`.
+
+On the first deployment of an existing direct route, Nori keeps the old
+backend running for ten seconds after the new router starts so nginx-proxy
+can discover it. The edge can briefly keep routing to the legacy backend
+while it reloads, so do the first migration in a maintenance window.
+Subsequent deployments reuse the same router. Changing its domain or network,
+or leaving blue-green mode, requires removing the service's `nori-<id>-router`
+container in a maintenance window before deploying with the new settings.
+The router uses `nginx:stable-alpine` and keeps the selected backend in its
+container filesystem across restarts. Recreating the router installs a fresh
+copy of that image. To monitor the complete public route, set the service's
+separate **Health URL** to an externally reachable endpoint.
+This mode uses HTTP between the router and the application. Keep TLS
+termination and certificate renewal on the edge. For example, if an ACME
+companion currently reads certificate settings from the application container,
+move that setup to the edge before enabling blue-green routing.
+
 **Convert to Custom** is an explicit one-way action in the service form and
 through `convert_service_to_custom` in MCP. It materializes an inspectable
 Bash script while preserving the encrypted environment, then stops structured
-template management. Prefer Custom whenever the service needs behavior beyond
-these two intentionally bounded layouts.
+template management. Remove blue-green routing before converting. Prefer
+Custom whenever the service needs behavior beyond these two layouts.
 
 ## Per-service contract
 
@@ -700,7 +737,7 @@ Service tools include `list_services`, `get_service`, `create_service`,
 `update_service`, `delete_service`, `start_service`, `stop_service`,
 `deploy_service`, `list_deployments`, `get_deployment`, `get_container_logs`,
 `get_service_environment`, `set_service_environment`, `set_service_secret`,
-`preview_service_template`, `convert_service_to_custom`, `get_service_backup_policy`,
+`get_nginx_proxy_guide`, `preview_service_template`, `convert_service_to_custom`, `get_service_backup_policy`,
 `update_service_backup_policy`, `create_service_backup`, `list_service_backups`,
 `retry_service_backup_upload`, `get_service_resources`, `update_service_resource_settings`,
 and `list_service_config_revisions`. MCP also provides instance resource

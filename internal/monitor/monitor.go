@@ -147,11 +147,14 @@ func (m *Monitor) observe(ctx context.Context, svc *store.Service, starting bool
 	if err != nil {
 		return serviceHealth{}, err
 	}
-	health := serviceHealth{containers: containers}
+	health := serviceHealth{}
 	for _, c := range containers {
+		if c.Labels["nori.role"] == "router" {
+			continue
+		}
+		health.containers = append(health.containers, c)
 		if c.State == "running" && c.Health != "unhealthy" && (!starting || c.Health != "starting") {
 			health.up = true
-			break
 		}
 	}
 	if health.up && svc.HealthURL != "" {

@@ -19,6 +19,7 @@ on an already initialized client connection.
 | Credential consumption and revocation markers | `internal/store/mcp_oauth.go` |
 | Instance toggle, public origin and revocation epoch | `internal/store/mcp_settings.go` |
 | Tools and input validation | `internal/web/mcp.go` |
+| nginx-proxy setup for managed and custom HTTP services (`get_nginx_proxy_guide`) | [Embedded guide](../internal/web/nginx-proxy.md) |
 | Service backup tools | `internal/web/mcp_backup.go` |
 | Backup storage, disks, and recovery-key tools | `internal/web/mcp_backup_admin.go` |
 | Archive transfer and restore tools | `internal/web/mcp_backup_recovery.go` |
@@ -95,6 +96,8 @@ on an already initialized client connection.
   its line tail before the server receives logs. Failure
   to load/parse the values fails closed. The environment template response is
   constructed separately from names and markers so redaction cannot corrupt it.
+  The nginx-proxy guide returns only embedded documentation, preserving its
+  literal example values even when a service uses the same strings.
 - Port-based service publishing (`get_publish_pool` under `nori:read`, and
   `publish_*` fields on `create_service` / `update_service` under `nori:write`)
   must never weaken Nori's admin session boundary. Published ports default to
@@ -354,6 +357,13 @@ watched image and cron expression and selects the manual policy. Supply
 
 ## Deployment templates
 
+When creating an HTTP service behind nginx-proxy, call `get_nginx_proxy_guide`
+with `{}` and `nori:read`. The session instructions and the descriptions of
+`create_service` and `update_service` point to this tool. It returns a complete
+managed-service example and an nginx maintenance page configuration for custom
+deployment scripts. Installing the latter requires access to the external
+proxy. [Read the same guide in the repository.](../internal/web/nginx-proxy.md)
+
 For managed deployments, `create_service` and `update_service` accept
 `single_container` or `postgres` as the `deployment_mode`, along with a typed,
 non-secret `template_config`.
@@ -363,9 +373,19 @@ Custom services retain the established script contract when mode/configuration
 are omitted.
 
 `preview_service_template` returns the planned actions and managed resources
-without dotenv values. `convert_service_to_custom` is explicit and one-way: it
+without dotenv values. Set `template_config.proxy.blue_green` to `true` for
+readiness-gated switching behind nginx-proxy. Specify the existing shared
+`proxy.network`, the public `proxy.domain`, the application `proxy.port`, and
+a container-local `health.command`. Read the configuration with `get_service`
+and preview router creation, traffic switching, and draining with
+`preview_service_template`. Read and preview use `nori:read`. Creating or
+updating the template uses `nori:write`. Deployment uses the existing
+`deploy_service` tool. See [Blue-green updates behind nginx-proxy](../README.md#blue-green-updates-behind-nginx-proxy).
+
+`convert_service_to_custom` is explicit and one-way. It
 writes the inspectable rendered Bash script, switches the service to `custom`,
-and clears its template configuration. It does not reveal or interpolate
+and clears its template configuration. Remove blue-green routing before
+converting. It does not reveal or interpolate
 environment values. MCP exposes no raw Docker command or socket operation.
 
 Template deployments require the standard `nori.service` label plus Nori's

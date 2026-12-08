@@ -60,12 +60,18 @@ func TestMCPServiceLifecycleAndScopes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(listed.Tools) != 44 {
+	if len(listed.Tools) != 45 {
 		t.Fatalf("tools=%d", len(listed.Tools))
+	}
+	if !strings.Contains(session.InitializeResult().Instructions, "get_nginx_proxy_guide") {
+		t.Fatal("a new MCP session cannot discover the nginx-proxy guide")
 	}
 	for _, tool := range listed.Tools {
 		if tool.Name != "create_service" && tool.Name != "update_service" {
 			continue
+		}
+		if !strings.Contains(tool.Description, "get_nginx_proxy_guide") {
+			t.Errorf("%s omits the nginx-proxy setup guide", tool.Name)
 		}
 		schema, err := json.Marshal(tool.InputSchema)
 		if err != nil {
@@ -150,19 +156,38 @@ func TestMCPServiceLifecycleAndScopes(t *testing.T) {
 		},
 		"env_file": "PORT='[REDACTED]'",
 	}, true)
-	templateConfig := map[string]any{
-		"version": 1, "internal_port": 8080, "restart_policy": "always",
-		"health": map[string]any{"command": "true", "timeout_seconds": 5},
+	// Exercise the example a fresh MCP-only client actually receives.
+	if err := st.SetEnvFile(ctx, inventory.ID, "HEADER=Retry-After"); err != nil {
+		t.Fatal(err)
 	}
-	call("create_service", map[string]any{
-		"name": "template-app", "watched_image": "nginx:latest",
-		"deployment_mode": "single_container", "template_config": templateConfig,
-	}, false)
-	templateService, err := st.GetServiceByName(ctx, "template-app")
+	scopes.Store("nori:read")
+	guideResult := call("get_nginx_proxy_guide", map[string]any{}, false)
+	guide := guideResult.StructuredContent.(map[string]any)["guide"].(string)
+	if !strings.Contains(guide, "/etc/nginx/vhost.d/") || !strings.Contains(guide, "Retry-After") {
+		t.Fatal("guide omitted the custom-script fallback configuration")
+	}
+	_, example, found := strings.Cut(guide, "```json\n")
+	example, _, closed := strings.Cut(example, "\n```")
+	var createArgs map[string]any
+	if !found || !closed || json.Unmarshal([]byte(example), &createArgs) != nil {
+		t.Fatal("guide has no usable create_service example")
+	}
+	call("create_service", createArgs, true)
+	scopes.Store("nori:write")
+	call("get_nginx_proxy_guide", map[string]any{}, true)
+	scopes.Store("nori:read nori:write nori:secrets")
+	call("create_service", createArgs, false)
+	templateConfig := createArgs["template_config"].(map[string]any)
+	templateService, err := st.GetServiceByName(ctx, createArgs["name"].(string))
 	if err != nil {
 		t.Fatal(err)
 	}
+	createdPreview, _ := json.Marshal(call("preview_service_template", map[string]any{"service_id": templateService.ID}, false).StructuredContent)
+	if !bytes.Contains(createdPreview, []byte("Switch traffic")) {
+		t.Fatal("documented creation example did not enable blue-green routing")
+	}
 	templateConfig["internal_port"] = 8081
+	templateConfig["proxy"] = map[string]any{"network": "edge", "domain": "app.example.test", "port": 8081, "blue_green": true}
 	call("update_service", map[string]any{"service_id": templateService.ID, "template_config": templateConfig}, false)
 	templateService, err = st.GetService(ctx, templateService.ID)
 	if err != nil || !strings.Contains(templateService.TemplateConfig, `"internal_port":8081`) {
@@ -492,6 +517,16 @@ func TestMCPServiceLifecycleAndScopes(t *testing.T) {
 		t.Fatalf("get_service did not return cleared icon: %s", data)
 	}
 	scopes.Store("nori:read")
+	templateArgs := map[string]any{"service_id": templateService.ID}
+	configJSON, _ := json.Marshal(call("get_service", templateArgs, false).StructuredContent)
+	if !bytes.Contains(configJSON, []byte(`\"blue_green\":true`)) {
+		t.Fatalf("get_service omitted blue-green configuration: %s", configJSON)
+	}
+	previewJSON, _ := json.Marshal(call("preview_service_template", templateArgs, false).StructuredContent)
+	if !bytes.Contains(previewJSON, []byte("Switch traffic")) || !bytes.Contains(previewJSON, []byte("-router")) {
+		t.Fatalf("preview_service_template omitted blue-green routing: %s", previewJSON)
+	}
+	call("update_service", map[string]any{"service_id": templateService.ID, "template_config": templateConfig}, true)
 	call("get_service_environment", args, false)
 	call("get_service_resources", args, false)
 	call("get_instance_resources", map[string]any{}, false)
