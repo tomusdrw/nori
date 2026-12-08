@@ -376,7 +376,9 @@ are omitted.
 without dotenv values. Set `template_config.proxy.blue_green` to `true` for
 readiness-gated switching behind nginx-proxy. Specify the existing shared
 `proxy.network`, the public `proxy.domain`, the application `proxy.port`, and
-a container-local `health.command`. Read the configuration with `get_service`
+a container-local `health.command`. With an existing acme-companion, enable
+`proxy.acme_companion` to set the router’s `LETSENCRYPT_HOST` from
+`proxy.domain`. Configuring it uses `nori:write` and requires no dotenv entry. Read the configuration with `get_service`
 and preview router creation, traffic switching, and draining with
 `preview_service_template`. Read and preview use `nori:read`. Creating or
 updating the template uses `nori:write`. Deployment uses the existing

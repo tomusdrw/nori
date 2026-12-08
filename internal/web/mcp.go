@@ -44,7 +44,7 @@ type mcpCreate struct {
 	WatchedImage         string          `json:"watched_image,omitempty" jsonschema:"Image reference to track. Omit for manual_script. Required for all other deployment modes."`
 	DeployScript         string          `json:"deploy_script,omitempty"`
 	DeploymentMode       string          `json:"deployment_mode,omitempty" jsonschema:"custom, manual_script, single_container, or postgres; defaults to custom"`
-	TemplateConfig       json.RawMessage `json:"template_config,omitempty" jsonschema:"Required for template modes; structured non-secret deployment configuration. Set proxy.blue_green to true with a container-local health.command for readiness-gated nginx-proxy deployments."`
+	TemplateConfig       json.RawMessage `json:"template_config,omitempty" jsonschema:"Required for template modes; structured non-secret deployment configuration. Set proxy.blue_green to true with a container-local health.command for readiness-gated nginx-proxy deployments. Set proxy.acme_companion to true to advertise proxy.domain for certificate renewal on that router."`
 	Policy               string          `json:"policy,omitempty"`
 	CronExpr             string          `json:"cron_expr,omitempty"`
 	HealthURL            string          `json:"health_url,omitempty"`
@@ -62,7 +62,7 @@ type mcpUpdate struct {
 	WatchedImage          *string          `json:"watched_image,omitempty"`
 	DeployScript          *string          `json:"deploy_script,omitempty"`
 	DeploymentMode        *string          `json:"deployment_mode,omitempty" jsonschema:"custom, manual_script, single_container, or postgres"`
-	TemplateConfig        *json.RawMessage `json:"template_config,omitempty" jsonschema:"Complete template configuration. Set proxy.blue_green to true with a container-local health.command for readiness-gated nginx-proxy deployments."`
+	TemplateConfig        *json.RawMessage `json:"template_config,omitempty" jsonschema:"Complete template configuration. Set proxy.blue_green to true with a container-local health.command for readiness-gated nginx-proxy deployments. Set proxy.acme_companion to true to advertise proxy.domain for certificate renewal on that router."`
 	Policy                *string          `json:"policy,omitempty"`
 	CronExpr              *string          `json:"cron_expr,omitempty"`
 	HealthURL             *string          `json:"health_url,omitempty"`

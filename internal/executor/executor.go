@@ -594,6 +594,10 @@ func applicationSpec(plan deploytemplate.Plan, values map[string]string, publish
 			// Explicit empty values override dotenv entries and image defaults.
 			containerEnv["VIRTUAL_HOST"] = ""
 			containerEnv["VIRTUAL_HOST_MULTIPORTS"] = ""
+			if plan.Proxy.ACMECompanion {
+				containerEnv["LETSENCRYPT_HOST"] = ""
+				containerEnv["ACME_HOST"] = ""
+			}
 		}
 	}
 	spec := docker.ManagedContainerSpec{

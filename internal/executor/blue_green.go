@@ -58,6 +58,14 @@ func (e *Executor) prepareRouter(ctx context.Context, plan deploytemplate.Plan, 
 	if host != plan.Proxy.Domain || !slices.Contains(router.Networks, plan.ExternalNetwork) {
 		return false, errors.New("blue-green proxy domain or network changed; remove the existing proxy during a maintenance window before deploying")
 	}
+	certHost, _ := containerEnvironmentValue(router.Env, "LETSENCRYPT_HOST")
+	expectedCertHost := ""
+	if plan.Proxy.ACMECompanion {
+		expectedCertHost = plan.Proxy.Domain
+	}
+	if certHost != expectedCertHost {
+		return false, errors.New("blue-green proxy acme-companion settings changed; remove the existing proxy during a maintenance window before deploying")
+	}
 	if router.State != "running" {
 		if err := e.managed.StartContainer(ctx, router.Name); err != nil {
 			return false, fmt.Errorf("restart blue-green proxy: %w", err)
@@ -157,6 +165,9 @@ exec nginx -c /etc/nginx/nori.conf -g 'daemon off;'`
 			Env:           []string{"VIRTUAL_HOST=" + plan.Proxy.Domain, fmt.Sprintf("VIRTUAL_PORT=%d", routerPort)},
 			RestartPolicy: string(deploytemplate.RestartUnlessStopped),
 			Command:       []string{"/bin/sh", "-ec", command},
+		}
+		if plan.Proxy.ACMECompanion {
+			spec.Env = append(spec.Env, "LETSENCRYPT_HOST="+plan.Proxy.Domain)
 		}
 		if err := e.managed.CreateContainer(ctx, spec); err != nil {
 			return fmt.Errorf("create blue-green proxy: %w", err)

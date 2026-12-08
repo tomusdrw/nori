@@ -35,7 +35,11 @@ After creation, use the returned service ID with `preview_service_template`. Che
 
 For an app with a managed PostgreSQL database, select `postgres` and add a `template_config.postgres` object with `image` (an explicit, non-latest PostgreSQL tag), `database`, `user`, `password_env`, `connection_url_env`, and `ready_timeout_seconds`. Put only variable names in the two `*_env` fields. Before deployment, set `POSTGRES_DB`, `POSTGRES_USER` and both referenced values in the service environment. The connection URL must use the configured user, password, database, and the private host `nori-<service_id>-postgres`.
 
-The stable router owns `VIRTUAL_HOST` and `VIRTUAL_PORT`. Configure TLS and renewal at the edge before enabling blue-green. The router currently does not inherit the application's `LETSENCRYPT_HOST`. A failed readiness probe leaves traffic on the current app. A successful switch gives existing requests up to ten seconds to finish. For a domain already served by a script, plan the first handoff in a maintenance window and retire the script-owned container once the router is serving the domain. Nori creates its own named resources, so existing volumes and databases require an explicit data migration.
+The stable router owns `VIRTUAL_HOST` and `VIRTUAL_PORT`. Configure TLS and renewal at the edge before enabling blue-green.
+
+With an existing nginx-proxy/acme-companion installation, add `"acme_companion": true` next to `"blue_green": true` in the proxy object. Nori sets `LETSENCRYPT_HOST` on the router from `proxy.domain`. This uses the companion’s account settings and only needs `nori:write` to configure. The default is off. To change it on an existing router, recreate the router during a maintenance window.
+
+A failed readiness probe leaves traffic on the current app. A successful switch gives existing requests up to ten seconds to finish. For a domain already served by a script, plan the first handoff in a maintenance window and retire the script-owned container once the router is serving the domain. Nori creates its own named resources, so existing volumes and databases require an explicit data migration.
 
 ## Keep a custom script and serve a maintenance page
 
