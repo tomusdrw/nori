@@ -68,7 +68,11 @@ func (r *realClient) CreateContainer(ctx context.Context, spec ManagedContainerS
 		RestartPolicy: container.RestartPolicy{Name: container.RestartPolicyMode(spec.RestartPolicy)},
 	}
 	containerConfig := &container.Config{
-		Image: spec.Image, Env: append([]string(nil), spec.Env...), Labels: maps.Clone(spec.Labels),
+		Image: spec.Image, Env: append([]string(nil), spec.Env...), Labels: maps.Clone(spec.Labels), Cmd: spec.Command,
+	}
+	if spec.ExposedPort > 0 {
+		port := nat.Port(fmt.Sprintf("%d/tcp", spec.ExposedPort))
+		containerConfig.ExposedPorts = nat.PortSet{port: struct{}{}}
 	}
 	if spec.PublishedPort > 0 {
 		port := nat.Port(fmt.Sprintf("%d/tcp", spec.PublishedPort))
@@ -81,6 +85,9 @@ func (r *realClient) CreateContainer(ctx context.Context, spec ManagedContainerS
 	networking := &network.NetworkingConfig{EndpointsConfig: map[string]*network.EndpointSettings{}}
 	for _, networkName := range spec.Networks {
 		networking.EndpointsConfig[networkName] = &network.EndpointSettings{}
+		if alias := spec.NetworkAliases[networkName]; alias != "" {
+			networking.EndpointsConfig[networkName].Aliases = []string{alias}
+		}
 	}
 	_, err := r.cli.ContainerCreate(ctx, containerConfig, host, networking, nil, spec.Name)
 	return managedError(err)

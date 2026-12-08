@@ -211,7 +211,7 @@ func selectTargetIP(containers []docker.Container, publishNetwork string, selfNe
 			continue
 		}
 		role := c.Labels["nori.role"]
-		if role == "db" || role == "postgres" || strings.HasSuffix(c.Name, "-postgres") {
+		if role == "router" || role == "db" || role == "postgres" || strings.HasSuffix(c.Name, "-postgres") {
 			continue
 		}
 		if strings.HasSuffix(c.Name, "-candidate") || strings.HasSuffix(c.Name, "-rollback") || role == "rollback" {

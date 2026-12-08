@@ -3,6 +3,7 @@ package web
 import (
 	"bytes"
 	"context"
+	_ "embed"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -25,6 +26,11 @@ import (
 	"nori/internal/store"
 )
 
+//go:embed nginx-proxy.md
+var nginxProxyGuide string
+
+const nginxProxyGuideHint = "For HTTP services behind nginx-proxy, call get_nginx_proxy_guide for a managed blue-green template or a custom-script maintenance page."
+
 const mcpLogLimit = 256 * 1024
 
 type mcpID struct {
@@ -38,7 +44,7 @@ type mcpCreate struct {
 	WatchedImage         string          `json:"watched_image,omitempty" jsonschema:"Image reference to track. Omit for manual_script. Required for all other deployment modes."`
 	DeployScript         string          `json:"deploy_script,omitempty"`
 	DeploymentMode       string          `json:"deployment_mode,omitempty" jsonschema:"custom, manual_script, single_container, or postgres; defaults to custom"`
-	TemplateConfig       json.RawMessage `json:"template_config,omitempty" jsonschema:"Required for template modes; structured non-secret deployment configuration"`
+	TemplateConfig       json.RawMessage `json:"template_config,omitempty" jsonschema:"Required for template modes; structured non-secret deployment configuration. Set proxy.blue_green to true with a container-local health.command for readiness-gated nginx-proxy deployments."`
 	Policy               string          `json:"policy,omitempty"`
 	CronExpr             string          `json:"cron_expr,omitempty"`
 	HealthURL            string          `json:"health_url,omitempty"`
@@ -56,7 +62,7 @@ type mcpUpdate struct {
 	WatchedImage          *string          `json:"watched_image,omitempty"`
 	DeployScript          *string          `json:"deploy_script,omitempty"`
 	DeploymentMode        *string          `json:"deployment_mode,omitempty" jsonschema:"custom, manual_script, single_container, or postgres"`
-	TemplateConfig        *json.RawMessage `json:"template_config,omitempty"`
+	TemplateConfig        *json.RawMessage `json:"template_config,omitempty" jsonschema:"Complete template configuration. Set proxy.blue_green to true with a container-local health.command for readiness-gated nginx-proxy deployments."`
 	Policy                *string          `json:"policy,omitempty"`
 	CronExpr              *string          `json:"cron_expr,omitempty"`
 	HealthURL             *string          `json:"health_url,omitempty"`
@@ -152,6 +158,10 @@ func addNoriTool[I any](s *Server, server *mcp.Server, name, description, scope 
 		// retrieved with a dedicated OAuth scope and must remain byte-exact.
 		revision, isRevision := any(in).(mcpConfigRevision)
 		switch name {
+		case "get_nginx_proxy_guide":
+			// Static embedded documentation. Preserve examples even if a dotenv
+			// value coincides with a sample port, command, or HTTP status code.
+			return nil, out, nil
 		case "get_service_environment", "get_backup_recovery_key", "get_backup_archive_download", "get_backup_archive_upload", "prepare_backup_restore":
 			return nil, out, nil
 		}
@@ -181,7 +191,10 @@ func addNoriTool[I any](s *Server, server *mcp.Server, name, description, scope 
 
 func (s *Server) newMCPHandler() http.Handler {
 	server := mcp.NewServer(&mcp.Implementation{Name: "nori", Version: "1.0.0"}, &mcp.ServerOptions{
-		Instructions: "When creating or updating a service, use its optional description to explain the service's purpose and relevant deployment-specific information, such as its environment, domains, dependencies, persistent storage, and operational notes. Keep it accurate as deployments change, preserve relevant existing context, and never include secrets or credentials. Dashboard groups are for organizing services. Honor the user's group choice. Otherwise use list_services to find established group names and match services that belong to the same application, stack, project, or environment when the relationship is clear. For example, place an application's API and worker together. A shared image or container network alone is insufficient. Reuse the exact existing name where possible. Leave unrelated or ambiguous services in Ungrouped, preserve existing assignments unless a move is intended, and never include secrets in a group name. For exposing a service's HTTP UI or API through Nori's port pool, call get_publish_pool first to check whether publishing is configured and ports are available; set publish_enabled and publish_container_port on create_service/update_service (publish_require_auth defaults to true). Managed templates join the publish network automatically; custom/manual scripts receive NORI_PUBLISH_NETWORK, NORI_PUBLISH_PORT, and NORI_PUBLISH_TARGET_PORT and should attach the container to $NORI_PUBLISH_NETWORK and listen on 0.0.0.0:$NORI_PUBLISH_TARGET_PORT. " + mcpBackupInstructions,
+		Instructions: "When creating or updating a service, use its optional description to explain the service's purpose and relevant deployment-specific information, such as its environment, domains, dependencies, persistent storage, and operational notes. Keep it accurate as deployments change, preserve relevant existing context, and never include secrets or credentials. Dashboard groups are for organizing services. Honor the user's group choice. Otherwise use list_services to find established group names and match services that belong to the same application, stack, project, or environment when the relationship is clear. For example, place an application's API and worker together. A shared image or container network alone is insufficient. Reuse the exact existing name where possible. Leave unrelated or ambiguous services in Ungrouped, preserve existing assignments unless a move is intended, and never include secrets in a group name. For exposing a service's HTTP UI or API through Nori's port pool, call get_publish_pool first to check whether publishing is configured and ports are available; set publish_enabled and publish_container_port on create_service/update_service (publish_require_auth defaults to true). Managed templates join the publish network automatically; custom/manual scripts receive NORI_PUBLISH_NETWORK, NORI_PUBLISH_PORT, and NORI_PUBLISH_TARGET_PORT and should attach the container to $NORI_PUBLISH_NETWORK and listen on 0.0.0.0:$NORI_PUBLISH_TARGET_PORT. " + mcpBackupInstructions + " " + nginxProxyGuideHint,
+	})
+	addNoriTool(s, server, "get_nginx_proxy_guide", "Read setup examples for managed blue-green deployments and HTTPS maintenance pages on an external nginx-proxy for custom-script services.", mcpauth.ScopeRead, func(context.Context, struct{}) (any, error) {
+		return map[string]string{"guide": nginxProxyGuide}, nil
 	})
 	s.addMCPBackupTools(server)
 	s.addMCPBackupAdministration(server)
@@ -205,7 +218,7 @@ func (s *Server) newMCPHandler() http.Handler {
 		}
 		return map[string]any{"service": svc, "containers": containers, "publish_status": s.publishStatus(svc)}, nil
 	})
-	addNoriTool(s, server, "create_service", "Create a Custom-script, manual_script, or structured template service. manual_script runs only when explicitly requested and does not require a watched image. Template configuration never includes environment values. Optionally opt into Nori's HTTP publish port pool via publish_enabled and publish_container_port (see get_publish_pool). Review backups with get_service_backup_policy after creating a service with persistent data.", mcpauth.ScopeWrite, func(ctx context.Context, in mcpCreate) (any, error) {
+	addNoriTool(s, server, "create_service", "Create a Custom-script, manual_script, or structured template service. manual_script runs only when explicitly requested and does not require a watched image. Template configuration never includes environment values. Optionally opt into Nori's HTTP publish port pool via publish_enabled and publish_container_port (see get_publish_pool). Review backups with get_service_backup_policy after creating a service with persistent data. "+nginxProxyGuideHint, mcpauth.ScopeWrite, func(ctx context.Context, in mcpCreate) (any, error) {
 		if in.Policy == "" {
 			in.Policy = string(store.PolicyManual)
 		}
@@ -242,7 +255,7 @@ func (s *Server) newMCPHandler() http.Handler {
 		s.reconcilePublish(ctx)
 		return svc, nil
 	})
-	addNoriTool(s, server, "update_service", "Update supplied service fields. Names are immutable and omitted fields are preserved. Selecting manual_script sets the policy to manual and clears the watched image and schedule. Review the backup policy when persistent storage changes.", mcpauth.ScopeWrite, func(ctx context.Context, in mcpUpdate) (any, error) {
+	addNoriTool(s, server, "update_service", "Update supplied service fields. Names are immutable and omitted fields are preserved. Selecting manual_script sets the policy to manual and clears the watched image and schedule. Review the backup policy when persistent storage changes. "+nginxProxyGuideHint, mcpauth.ScopeWrite, func(ctx context.Context, in mcpUpdate) (any, error) {
 		if in.ExpectedConfigVersion <= 0 {
 			return nil, errors.New("expected_config_version is required")
 		}
@@ -318,7 +331,7 @@ func (s *Server) newMCPHandler() http.Handler {
 		}
 		return svc, nil
 	})
-	addNoriTool(s, server, "preview_service_template", "Preview the secret-free Docker actions and managed resources for a template service.", mcpauth.ScopeRead, func(ctx context.Context, in mcpID) (any, error) {
+	addNoriTool(s, server, "preview_service_template", "Preview the secret-free Docker actions and managed resources for a template service, including traffic switching and draining when proxy.blue_green is enabled.", mcpauth.ScopeRead, func(ctx context.Context, in mcpID) (any, error) {
 		svc, err := s.mcpService(ctx, in.ServiceID, false)
 		if err != nil {
 			return nil, err
@@ -351,7 +364,7 @@ func (s *Server) newMCPHandler() http.Handler {
 		return svc, nil
 	})
 	for _, action := range []string{"delete", "start", "stop", "deploy"} {
-		addNoriTool(s, server, action+"_service", map[string]string{"delete": "Delete service configuration and deployment history; does not remove containers.", "start": "Start existing containers belonging to a service.", "stop": "Stop all containers belonging to a service.", "deploy": "Run the service deployment script asynchronously; returns deployment ID."}[action], mcpauth.ScopeWrite, func(ctx context.Context, in mcpID) (any, error) {
+		addNoriTool(s, server, action+"_service", map[string]string{"delete": "Delete service configuration and deployment history; does not remove containers.", "start": "Start existing containers belonging to a service.", "stop": "Stop all containers belonging to a service.", "deploy": "Run the configured template or deployment script asynchronously. For blue-green templates, switch traffic only after candidate readiness passes. Returns the deployment ID."}[action], mcpauth.ScopeWrite, func(ctx context.Context, in mcpID) (any, error) {
 			svc, err := s.mcpService(ctx, in.ServiceID, true)
 			if err != nil {
 				return nil, err

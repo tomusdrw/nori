@@ -212,3 +212,25 @@ func TestRenderCustomScriptPublishesHostPortWithoutExternalNetwork(t *testing.T)
 		t.Fatalf("custom conversion must publish the host port without an external network:\n%s", script)
 	}
 }
+
+func TestBlueGreenRequiresCandidateLocalHealthCheck(t *testing.T) {
+	raw := `{"version":1,"internal_port":8080,"restart_policy":"unless-stopped",
+		"proxy":{"network":"proxy","domain":"app.example.test","port":8080,"blue_green":true},
+		"health":{"command":"true","timeout_seconds":10}}`
+	cfg, err := ParseConfig(ModeSingleContainer, raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan, err := BuildPlan(Input{ServiceID: 1, ServiceName: "app", TargetImage: "app@sha256:example", Config: cfg})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(plan.Preview(), "Switch traffic") {
+		t.Fatalf("preview = %s", plan.Preview())
+	}
+
+	raw = strings.Replace(raw, `"command":"true"`, `"url":"https://app.example.test/ready"`, 1)
+	if _, err := ParseConfig(ModeSingleContainer, raw); err == nil {
+		t.Fatal("a production URL could report the readiness of the old application")
+	}
+}

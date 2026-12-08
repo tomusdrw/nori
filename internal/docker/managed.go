@@ -29,14 +29,17 @@ type ManagedMount struct {
 // Environment entries are accepted only by the native executor and must not be
 // copied into previews, deployments, or errors.
 type ManagedContainerSpec struct {
-	Name          string
-	Image         string
-	Labels        map[string]string
-	Env           []string
-	Networks      []string
-	Mounts        []ManagedMount
-	RestartPolicy string
-	PublishedPort int
+	Name           string
+	Image          string
+	Labels         map[string]string
+	Env            []string
+	Networks       []string
+	Mounts         []ManagedMount
+	RestartPolicy  string
+	PublishedPort  int
+	ExposedPort    int
+	Command        []string
+	NetworkAliases map[string]string
 }
 
 type ManagedContainer struct {
@@ -267,5 +270,7 @@ func cloneSpec(spec ManagedContainerSpec) ManagedContainerSpec {
 	spec.Env = append([]string(nil), spec.Env...)
 	spec.Networks = append([]string(nil), spec.Networks...)
 	spec.Mounts = append([]ManagedMount(nil), spec.Mounts...)
+	spec.Command = append([]string(nil), spec.Command...)
+	spec.NetworkAliases = maps.Clone(spec.NetworkAliases)
 	return spec
 }

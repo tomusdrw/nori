@@ -133,6 +133,26 @@ func TestBackupRestartsPromotedManagedAppWhenExportFails(t *testing.T) {
 	}
 }
 
+func TestBlueGreenStopAppBackupRejectsAnUnsettledRollout(t *testing.T) {
+	ctx := context.Background()
+	dk := &docker.Fake{}
+	m, _ := newTestManager(t, dk)
+	svc := store.Service{ID: 1, Name: "app", DeploymentMode: store.DeploymentModeSingleContainer,
+		TemplateConfig: `{"version":1,"internal_port":80,"restart_policy":"unless-stopped","health":{"command":"true","timeout_seconds":5},"proxy":{"network":"edge","domain":"app.example.test","port":80,"blue_green":true}}`}
+	plan, err := managedPlan(svc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dk.ManagedContainers = map[string]docker.ManagedContainer{
+		plan.AppCandidate.Name: {ManagedContainerSpec: docker.ManagedContainerSpec{Labels: plan.AppCandidate.Labels}, State: "running"},
+	}
+	manifest := &Manifest{Service: svc, Policy: store.BackupPolicy{Keep: 1, StopApp: true}}
+	err = m.captureData(ctx, store.BackupJob{}, manifest, t.TempDir(), func() error { return nil })
+	if err == nil || !strings.Contains(err.Error(), "interrupted blue-green deployment") {
+		t.Fatalf("quiesced backup accepted a running candidate: %v", err)
+	}
+}
+
 func TestDiskAlertsPersistAndReportRecovery(t *testing.T) {
 	ctx := context.Background()
 	m, st := newTestManager(t, nil)

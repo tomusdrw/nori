@@ -613,7 +613,7 @@ func (s *Server) loadViews(ctx context.Context) ([]ServiceView, error) {
 		if err == nil {
 			state = summarizeState(cs)
 			if svc.DeploymentMode != store.DeploymentModeManualScript {
-				runningDigest = watchedDigest(cs, svc.WatchedImage)
+				runningDigest = docker.DigestForImage(cs, svc.WatchedImage)
 			}
 		}
 		latest := ""
@@ -1144,7 +1144,7 @@ func (s *Server) buildDetail(ctx context.Context, svc *store.Service) (ServiceDe
 	if err == nil {
 		state = summarizeState(cs)
 		if svc.DeploymentMode != store.DeploymentModeManualScript {
-			running = watchedDigest(cs, svc.WatchedImage)
+			running = docker.DigestForImage(cs, svc.WatchedImage)
 		}
 	}
 	latest := ""

@@ -55,10 +55,13 @@ type Config struct {
 
 // ProxyConfig describes an operator-owned, attach-only proxy network.
 type ProxyConfig struct {
-	Network string `json:"network"`
-	Domain  string `json:"domain"`
-	Port    int    `json:"port"`
+	Network   string `json:"network"`
+	Domain    string `json:"domain"`
+	Port      int    `json:"port"`
+	BlueGreen bool   `json:"blue_green,omitempty"`
 }
+
+const BlueGreenProxyImage = "docker.io/library/nginx:stable-alpine"
 
 type VolumeMount struct {
 	// Name is logical. The actual Docker volume derives from the service ID.
@@ -116,6 +119,7 @@ type Plan struct {
 	AppCurrent      Resource
 	AppCandidate    Resource
 	AppRollback     Resource
+	Router          *Resource `json:",omitempty"`
 	Database        *Resource
 	Postgres        *PostgresConfig
 	InternalNetwork *Resource
@@ -172,6 +176,9 @@ func (c Config) Validate() error {
 	}
 	if err := c.Proxy.validate(c.ServingNetwork, c.InternalPort); err != nil {
 		return err
+	}
+	if c.Proxy != nil && c.Proxy.BlueGreen && c.Health.Command == "" {
+		return errors.New("blue-green proxy requires a container-local health command")
 	}
 	seenNames := map[string]bool{}
 	seenTargets := map[string]bool{}
@@ -332,6 +339,11 @@ func buildPlan(in Input, requireImage bool) (Plan, error) {
 	plan.AppCurrent = makeResource(in, "container", base+"-app", "app")
 	plan.AppRollback = makeResource(in, "container", base+"-app-rollback", "app")
 	plan.AppCandidate = makeResource(in, "container", base+"-app-candidate", "candidate")
+	if plan.BlueGreen() {
+		router := makeResource(in, "container", base+"-router", "router")
+		router.Image = BlueGreenProxyImage
+		plan.Router = &router
+	}
 	plan.AppCandidate.Image = in.TargetImage
 	plan.AppCandidate.RestartPolicy = in.Config.RestartPolicy
 	plan.AppCandidate.Mounts = append([]VolumeMount(nil), in.Config.Volumes...)
@@ -373,10 +385,24 @@ func buildPlan(in Input, requireImage bool) (Plan, error) {
 		Action{Phase: "preflight", Description: "Verify ownership of " + plan.AppCurrent.Name + ", " + plan.AppCandidate.Name + ", and " + plan.AppRollback.Name},
 		Action{Phase: "candidate", Description: "Create and start candidate " + plan.AppCandidate.Name},
 		Action{Phase: "health", Description: fmt.Sprintf("Wait up to %d seconds for application health", in.Config.Health.TimeoutSeconds)},
-		Action{Phase: "promotion", Description: "Promote healthy candidate and retain rollback until replacement succeeds"},
-		Action{Phase: "rollback", Description: "On failure remove the candidate and retain the previous application and data"},
 	)
+	if plan.BlueGreen() {
+		plan.Actions = append(plan.Actions,
+			Action{Phase: "routing", Description: "Create or reuse " + plan.Router.Name + " as the stable backend for " + plan.Proxy.Domain},
+			Action{Phase: "promotion", Description: "Switch traffic on " + plan.Router.Name + " to the healthy candidate and drain the previous backend"},
+			Action{Phase: "rollback", Description: "If readiness fails, remove the candidate and keep traffic on the current backend"},
+		)
+	} else {
+		plan.Actions = append(plan.Actions,
+			Action{Phase: "promotion", Description: "Promote healthy candidate and retain rollback until replacement succeeds"},
+			Action{Phase: "rollback", Description: "On failure remove the candidate and retain the previous application and data"},
+		)
+	}
 	return plan, nil
+}
+
+func (p Plan) BlueGreen() bool {
+	return p.Proxy != nil && p.Proxy.BlueGreen
 }
 
 func makeResource(in Input, kind, name, role string) Resource {
@@ -404,6 +430,9 @@ func (p Plan) Preview() string {
 func (p Plan) RenderCustomScript() (string, error) {
 	if p.Mode == ModeCustom {
 		return "", errors.New("custom services already have an operator-managed script")
+	}
+	if p.BlueGreen() {
+		return "", errors.New("blue-green routing requires a managed deployment template")
 	}
 	if p.AppCandidate.Name == "" || p.TargetImage == "" {
 		return "", errors.New("incomplete deployment plan")

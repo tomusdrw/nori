@@ -375,6 +375,17 @@ func (e *Executor) runTemplateDeploy(ctx context.Context, svc *store.Service, pl
 		}
 	}
 
+	routerExists, err := e.prepareRouter(ctx, plan, &preflight)
+	if err != nil {
+		return err
+	}
+	if plan.BlueGreen() && preflight.rollback && preflight.current {
+		if err := e.retireRolloutBackend(ctx, plan, output); err != nil {
+			return fmt.Errorf("retire previous blue-green backend: %w", err)
+		}
+		preflight.rollback = false
+	}
+
 	if preflight.candidate {
 		if _, err := fmt.Fprintf(output, "Removing a previous owned candidate %s\n", plan.AppCandidate.Name); err != nil {
 			return err
@@ -398,11 +409,16 @@ func (e *Executor) runTemplateDeploy(ctx context.Context, svc *store.Service, pl
 			}
 		}()
 	}
-	publishPort := !noriPublished && (!preflight.current || currentStopped)
+	publishPort := !plan.BlueGreen() && !noriPublished && (!preflight.current || currentStopped)
 	if _, err := fmt.Fprintf(output, "Creating candidate %s\n", plan.AppCandidate.Name); err != nil {
 		return err
 	}
-	if err := dk.CreateContainer(ctx, applicationSpec(plan, values, publishPort)); err != nil {
+	spec := applicationSpec(plan, values, publishPort)
+	var backendAlias string
+	if plan.BlueGreen() {
+		backendAlias = configureRolloutCandidate(&spec, plan)
+	}
+	if err := dk.CreateContainer(ctx, spec); err != nil {
 		return fmt.Errorf("create application candidate: %w", err)
 	}
 	if err := dk.StartContainer(ctx, plan.AppCandidate.Name); err != nil {
@@ -416,8 +432,24 @@ func (e *Executor) runTemplateDeploy(ctx context.Context, svc *store.Service, pl
 		_ = dk.RemoveContainer(context.Background(), plan.AppCandidate.Name)
 		return fmt.Errorf("application candidate health check failed: %w", err)
 	}
+	if plan.BlueGreen() {
+		if err := e.checkRouterReachability(ctx, plan, backendAlias, routerExists); err != nil {
+			_ = dk.RemoveContainer(context.Background(), plan.AppCandidate.Name)
+			return fmt.Errorf("candidate is not reachable on the blue-green proxy network: %w", err)
+		}
+		fmt.Fprintln(output, "Candidate is ready. Switching public traffic and draining old proxy workers")
+		if err := e.switchRouter(ctx, plan, backendAlias, routerExists); err != nil {
+			fmt.Fprintln(output, "Router switch could not be confirmed. Preserving the application containers for the next deployment.")
+			return fmt.Errorf("switch blue-green proxy: %w", err)
+		}
+	}
 	if err := promoteCandidate(ctx, dk, plan, preflight); err != nil {
 		return err
+	}
+	if plan.BlueGreen() && (preflight.current || preflight.rollback) {
+		if err := e.retireRolloutBackend(ctx, plan, output); err != nil {
+			return fmt.Errorf("retire previous blue-green backend: %w", err)
+		}
 	}
 	currentStopped = false
 	_, err = fmt.Fprintf(output, "Promoted healthy application candidate %s\n", plan.AppCurrent.Name)
@@ -555,6 +587,11 @@ func applicationSpec(plan deploytemplate.Plan, values map[string]string, publish
 	if plan.Proxy != nil {
 		containerEnv["VIRTUAL_HOST"] = plan.Proxy.Domain
 		containerEnv["VIRTUAL_PORT"] = fmt.Sprintf("%d", plan.Proxy.Port)
+		if plan.BlueGreen() {
+			// Explicit empty values override dotenv entries and image defaults.
+			containerEnv["VIRTUAL_HOST"] = ""
+			containerEnv["VIRTUAL_HOST_MULTIPORTS"] = ""
+		}
 	}
 	spec := docker.ManagedContainerSpec{
 		Name: plan.AppCandidate.Name, Image: plan.AppCandidate.Image, Labels: plan.AppCandidate.Labels,
@@ -623,7 +660,7 @@ func waitForHTTPHealth(ctx context.Context, healthURL string) error {
 }
 
 func promoteCandidate(ctx context.Context, dk docker.ManagedClient, plan deploytemplate.Plan, preflight templatePreflight) error {
-	if preflight.rollback {
+	if preflight.rollback && !plan.BlueGreen() {
 		if err := dk.RemoveContainer(ctx, plan.AppRollback.Name); err != nil {
 			return fmt.Errorf("remove stale rollback container: %w", err)
 		}
@@ -641,7 +678,7 @@ func promoteCandidate(ctx context.Context, dk docker.ManagedClient, plan deployt
 		}
 		return fmt.Errorf("promote application candidate: %w", err)
 	}
-	if renamedCurrent {
+	if renamedCurrent && !plan.BlueGreen() {
 		if err := dk.RemoveContainer(ctx, plan.AppRollback.Name); err != nil {
 			return fmt.Errorf("retire previous application after promotion: %w", err)
 		}

@@ -189,6 +189,19 @@ func (m *Manager) captureData(ctx context.Context, job store.BackupJob, manifest
 		action.Env = manifest.Env
 	}
 	if policy.StopApp {
+		if plan.BlueGreen() {
+			// An interrupted handoff can leave more than one app able to
+			// write the data. A later deployment reconciles those slots.
+			for _, slot := range []deploytemplate.Resource{plan.AppCandidate, plan.AppRollback} {
+				app, err := m.ownedContainer(ctx, slot)
+				if err != nil && !errors.Is(err, docker.ErrManagedNotFound) {
+					return errors.New("could not inspect the blue-green application slots")
+				}
+				if app.State == "running" {
+					return errors.New("finish the interrupted blue-green deployment before taking a backup that stops the application")
+				}
+			}
+		}
 		app, err := m.ownedContainer(ctx, plan.AppCurrent)
 		if err != nil && !errors.Is(err, docker.ErrManagedNotFound) {
 			return errors.New("could not inspect the managed application")
