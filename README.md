@@ -361,7 +361,7 @@ On the first deployment of an existing direct route, Nori keeps the old
 backend running for ten seconds after the new router starts so nginx-proxy
 can discover it. The edge can briefly keep routing to the legacy backend
 while it reloads, so do the first migration in a maintenance window.
-Subsequent deployments reuse the same router. Changing its domain or network,
+Subsequent deployments reuse the same router. Changing its domain, network or `proxy.acme_companion` setting,
 or leaving blue-green mode, requires removing the service's `nori-<id>-router`
 container in a maintenance window before deploying with the new settings.
 The router uses `nginx:stable-alpine` and keeps the selected backend in its
@@ -369,9 +369,10 @@ container filesystem across restarts. Recreating the router installs a fresh
 copy of that image. To monitor the complete public route, set the service's
 separate **Health URL** to an externally reachable endpoint.
 This mode uses HTTP between the router and the application. Keep TLS
-termination and certificate renewal on the edge. For example, if an ACME
-companion currently reads certificate settings from the application container,
-move that setup to the edge before enabling blue-green routing.
+termination and certificate renewal on the edge. If the edge already runs
+[acme-companion](https://github.com/nginx-proxy/acme-companion), set
+`proxy.acme_companion` to `true` to put `LETSENCRYPT_HOST=<proxy.domain>`
+on the stable router. The default is off.
 
 **Convert to Custom** is an explicit one-way action in the service form and
 through `convert_service_to_custom` in MCP. It materializes an inspectable

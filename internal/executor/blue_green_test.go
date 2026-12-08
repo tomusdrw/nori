@@ -38,14 +38,14 @@ func TestBlueGreenReusesRouterAndDoesNotAdvertiseApplication(t *testing.T) {
 	config := deploytemplate.Config{
 		Mode: deploytemplate.ModeSingleContainer, Version: 1, InternalPort: 8080, RestartPolicy: deploytemplate.RestartAlways,
 		Health: deploytemplate.HealthCheck{Command: "true", TimeoutSeconds: 5},
-		Proxy:  &deploytemplate.ProxyConfig{Network: "edge", Domain: "app.example.test", Port: 8080, BlueGreen: true},
+		Proxy:  &deploytemplate.ProxyConfig{Network: "edge", Domain: "app.example.test", Port: 8080, BlueGreen: true, ACMECompanion: true},
 	}
 	deploy := func(image string) error {
 		plan, err := deploytemplate.BuildPlan(deploytemplate.Input{ServiceID: 1, ServiceName: "app", TargetImage: image, Config: config})
 		if err != nil {
 			return err
 		}
-		return ex.runTemplateDeploy(ctx, svc, plan, []string{"ENV_FILE=", "VIRTUAL_HOST=app.example.test"}, io.Discard)
+		return ex.runTemplateDeploy(ctx, svc, plan, []string{"ENV_FILE=", "VIRTUAL_HOST=app.example.test", "LETSENCRYPT_HOST=app.example.test", "ACME_HOST=other.example.test"}, io.Discard)
 	}
 
 	if err := deploy("app@sha256:first"); err != nil {
@@ -56,7 +56,22 @@ func TestBlueGreenReusesRouterAndDoesNotAdvertiseApplication(t *testing.T) {
 		t.Fatalf("router did not own production routing: %+v", router.Env)
 	}
 
+	if !slices.Contains(router.Env, "LETSENCRYPT_HOST=app.example.test") {
+		t.Fatalf("router lacks acme-companion domain: %v", router.Env)
+	}
+
 	current := fake.ManagedContainers["nori-1-app"]
+	if !slices.Contains(current.Env, "LETSENCRYPT_HOST=") || !slices.Contains(current.Env, "ACME_HOST=") {
+		t.Fatal("candidate did not override certificate discovery from the image or environment")
+	}
+	config.Proxy.ACMECompanion = false
+	if err := deploy("app@sha256:disabled"); err == nil || !strings.Contains(err.Error(), "acme-companion") {
+		t.Fatalf("expected a router configuration conflict, got %v", err)
+	}
+	if active := fake.ManagedContainers["nori-1-app"]; active.Image != current.Image || active.State != "running" {
+		t.Fatal("conflicting router configuration displaced the current application")
+	}
+	config.Proxy.ACMECompanion = true
 	if current.Image != "app@sha256:first" || !slices.Contains(current.Env, "VIRTUAL_HOST=") || current.PublishedPort != 0 {
 		t.Fatalf("active app promoted with unexpected routing: %s %v", current.Image, current.Env)
 	}

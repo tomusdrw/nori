@@ -309,6 +309,6 @@ templ configHistory(name, kind, target string, readOnly bool) {
 
 templ blueGreenTemplateHelp() {
 	<div class="form-notes">
-		<span class="field-help">For blue-green deploys behind nginx-proxy, set <code>proxy.blue_green</code> to <code>true</code> and use a <code>health.command</code> that checks readiness inside the new container. Nori routes traffic through a stable proxy and switches it once the candidate is ready.</span>
+		<span class="field-help">For blue-green deploys behind nginx-proxy, set <code>proxy.blue_green</code> to <code>true</code> and use a <code>health.command</code> that checks readiness inside the new container. Nori routes traffic through a stable proxy and switches it once the candidate is ready. Set <code>proxy.acme_companion</code> to <code>true</code> to let your existing acme-companion renew the certificate for <code>proxy.domain</code>.</span>
 	</div>
 }

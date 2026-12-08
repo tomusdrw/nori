@@ -187,8 +187,15 @@ func TestMCPServiceLifecycleAndScopes(t *testing.T) {
 		t.Fatal("documented creation example did not enable blue-green routing")
 	}
 	templateConfig["internal_port"] = 8081
-	templateConfig["proxy"] = map[string]any{"network": "edge", "domain": "app.example.test", "port": 8081, "blue_green": true}
+	templateConfig["proxy"] = map[string]any{"network": "edge", "domain": "app.example.test", "port": 8081, "blue_green": true, "acme_companion": true}
+	scopes.Store("nori:write")
 	call("update_service", map[string]any{"service_id": templateService.ID, "template_config": templateConfig}, false)
+	scopes.Store("nori:read")
+	acmePreview, _ := json.Marshal(call("preview_service_template", map[string]any{"service_id": templateService.ID}, false).StructuredContent)
+	if !bytes.Contains(acmePreview, []byte("LETSENCRYPT_HOST")) {
+		t.Fatal("template preview omitted the router's acme-companion configuration")
+	}
+	scopes.Store("nori:read nori:write nori:secrets")
 	templateService, err = st.GetService(ctx, templateService.ID)
 	if err != nil || !strings.Contains(templateService.TemplateConfig, `"internal_port":8081`) {
 		t.Fatalf("updated template configuration was not persisted: %+v, %v", templateService, err)

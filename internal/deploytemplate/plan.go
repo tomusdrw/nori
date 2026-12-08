@@ -55,10 +55,11 @@ type Config struct {
 
 // ProxyConfig describes an operator-owned, attach-only proxy network.
 type ProxyConfig struct {
-	Network   string `json:"network"`
-	Domain    string `json:"domain"`
-	Port      int    `json:"port"`
-	BlueGreen bool   `json:"blue_green,omitempty"`
+	Network       string `json:"network"`
+	Domain        string `json:"domain"`
+	Port          int    `json:"port"`
+	BlueGreen     bool   `json:"blue_green,omitempty"`
+	ACMECompanion bool   `json:"acme_companion,omitempty"`
 }
 
 const BlueGreenProxyImage = "docker.io/library/nginx:stable-alpine"
@@ -211,6 +212,9 @@ func (p *ProxyConfig) validate(servingNetwork string, internalPort int) error {
 	if p == nil {
 		return nil
 	}
+	if p.ACMECompanion && !p.BlueGreen {
+		return errors.New("acme_companion requires blue_green routing")
+	}
 	if p.Network == "" || p.Domain == "" || p.Port < 1 || p.Port > 65535 {
 		return errors.New("proxy requires network, domain, and port")
 	}
@@ -342,6 +346,10 @@ func buildPlan(in Input, requireImage bool) (Plan, error) {
 	if plan.BlueGreen() {
 		router := makeResource(in, "container", base+"-router", "router")
 		router.Image = BlueGreenProxyImage
+		router.EnvKeys = []string{"VIRTUAL_HOST", "VIRTUAL_PORT"}
+		if plan.Proxy.ACMECompanion {
+			router.EnvKeys = append(router.EnvKeys, "LETSENCRYPT_HOST")
+		}
 		plan.Router = &router
 	}
 	plan.AppCandidate.Image = in.TargetImage
@@ -387,6 +395,9 @@ func buildPlan(in Input, requireImage bool) (Plan, error) {
 		Action{Phase: "health", Description: fmt.Sprintf("Wait up to %d seconds for application health", in.Config.Health.TimeoutSeconds)},
 	)
 	if plan.BlueGreen() {
+		if plan.Proxy.ACMECompanion {
+			plan.Actions = append(plan.Actions, Action{Phase: "routing", Description: "Advertise " + plan.Proxy.Domain + " to acme-companion through LETSENCRYPT_HOST on " + plan.Router.Name})
+		}
 		plan.Actions = append(plan.Actions,
 			Action{Phase: "routing", Description: "Create or reuse " + plan.Router.Name + " as the stable backend for " + plan.Proxy.Domain},
 			Action{Phase: "promotion", Description: "Switch traffic on " + plan.Router.Name + " to the healthy candidate and drain the previous backend"},

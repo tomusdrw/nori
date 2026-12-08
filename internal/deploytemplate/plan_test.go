@@ -217,6 +217,10 @@ func TestBlueGreenRequiresCandidateLocalHealthCheck(t *testing.T) {
 	raw := `{"version":1,"internal_port":8080,"restart_policy":"unless-stopped",
 		"proxy":{"network":"proxy","domain":"app.example.test","port":8080,"blue_green":true},
 		"health":{"command":"true","timeout_seconds":10}}`
+	direct := strings.Replace(raw, `"blue_green":true`, `"acme_companion":true`, 1)
+	if _, err := ParseConfig(ModeSingleContainer, direct); err == nil || !strings.Contains(err.Error(), "requires blue_green") {
+		t.Fatalf("acme-companion accepted without a router: %v", err)
+	}
 	cfg, err := ParseConfig(ModeSingleContainer, raw)
 	if err != nil {
 		t.Fatal(err)
