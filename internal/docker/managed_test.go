@@ -3,9 +3,16 @@ package docker
 import (
 	"context"
 	"errors"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/docker/docker/api/types/container"
+	"github.com/docker/docker/api/types/registry"
+	"github.com/docker/docker/client"
 )
 
 func TestWaitForExecCompletionWaitsForRunningExec(t *testing.T) {
@@ -68,5 +75,45 @@ func TestFakeManagedContainerLifecycleRecordsSafeOrder(t *testing.T) {
 		if fake.Operations[i] != operation {
 			t.Fatalf("operation %d = %q, want %q", i, fake.Operations[i], operation)
 		}
+	}
+}
+
+func TestManagedPullUsesCredentialsForTargetRegistry(t *testing.T) {
+	configDir := t.TempDir()
+	t.Setenv("DOCKER_CONFIG", configDir)
+	if err := os.WriteFile(filepath.Join(configDir, "config.json"), []byte(`{"auths":{"ghcr.io":{"auth":"dXNlcjpwYXNz"}}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		image         string
+		authenticated bool
+	}{
+		{"ghcr.io/example/blog@sha256:" + strings.Repeat("a", 64), true},
+		{"quay.io/example/blog:latest", false},
+	} {
+		t.Run(tc.image, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				header := r.Header.Get("X-Registry-Auth")
+				if tc.authenticated {
+					auth, err := registry.DecodeAuthConfig(header)
+					if err != nil || auth.Username != "user" || auth.Password != "pass" {
+						t.Error("pull request missing configured GHCR credentials")
+					}
+				} else if header != "" {
+					t.Error("unexpected registry credentials for anonymous pull")
+				}
+				w.WriteHeader(http.StatusOK)
+			}))
+			defer server.Close()
+			cli, err := client.NewClientWithOpts(client.WithHost(server.URL), client.WithVersion("1.47"), client.WithHTTPClient(server.Client()))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer cli.Close()
+			dk := realClient{cli: cli}
+			if err := dk.Pull(t.Context(), tc.image); err != nil {
+				t.Fatal(err)
+			}
+		})
 	}
 }

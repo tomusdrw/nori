@@ -139,10 +139,10 @@ boundary as `docker.sock`.
 
 ### Private-image authentication
 
-Watching a **private** package needs registry credentials. Both the in-process
-digest poll and your deploy script's `docker pull` run *inside* the Nori
-container, which does not see the host user's `docker login`. Give the container
-access to those credentials by mounting your Docker config with `--volume`:
+Nori uses the same registry credentials to check a **private** image's digest
+and to pull it during a managed deployment. Mount your Docker config inside
+the Nori container with `--volume` so both operations and any deploy script
+running `docker pull` can use your login.
 
 ```bash
 docker run --rm -it \
