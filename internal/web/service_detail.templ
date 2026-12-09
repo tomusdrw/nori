@@ -6,6 +6,15 @@ templ ServiceDetailPage(data ServiceDetailData, csrf string) {
 	@Layout(data.Service.Name, "Services", csrf, serviceDetailContent(data, csrf))
 }
 
+templ summaryLabel(label, iconClass, path string) {
+	<dt>
+		<svg class={ iconClass } viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+			<path d={ path }></path>
+		</svg>
+		{ label }
+	</dt>
+}
+
 templ serviceDetailContent(data ServiceDetailData, csrf string) {
 	<div class="breadcrumb"><a href="/">← All services</a></div>
 	<section class="detail-heading">
@@ -47,25 +56,36 @@ templ serviceDetailContent(data ServiceDetailData, csrf string) {
 	</section>
 	@serviceNavigation(data.Service.Name, "Overview", data.Service.IsSelf)
 	<dl class="dashboard-summary service-summary">
-		<div><dt>Running for</dt><dd>{ data.RunningFor }</dd></div>
-		<div><dt>Last deploy</dt><dd>{ data.LastDeploy }</dd></div>
+		<div>
+			@summaryLabel("Running for", "summary-uptime", "M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0ZM12 7v5l3 2")
+			<dd>{ data.RunningFor }</dd>
+		</div>
+		<div>
+			@summaryLabel("Last deploy", "summary-deploy", "M12 15V3m-5 5 5-5 5 5M4 15v5h16v-5")
+			<dd>{ data.LastDeploy }</dd>
+		</div>
 		if data.Service.ManualScript {
-			<div><dt>Containers</dt><dd>{ strconv.Itoa(len(data.Containers)) }</dd></div>
+			<div>
+				@summaryLabel("Containers", "summary-artifact", "M3 4h18v6H3zM3 14h18v6H3zM7 7h1m-1 10h1")
+				<dd>{ strconv.Itoa(len(data.Containers)) }</dd>
+			</div>
 		} else {
-			<div><dt>Image versions</dt><dd>
-				<code title="Running image">{ data.Running }</code>
-				if data.Running != data.Latest {
-					<span aria-label="Latest image"> → </span><code>{ data.Latest }</code>
+			<div>
+				@summaryLabel("Image versions", "summary-artifact", "m12 2 9 5v10l-9 5-9-5V7ZM3 7l9 5 9-5m-9 5v10")
+				<dd>
+					<code title="Running image">{ data.Running }</code>
+					if data.Running != data.Latest {
+						<span aria-label="Latest image"> → </span><code>{ data.Latest }</code>
+					}
+				</dd>
+				if data.UpdateAvail {
+					<span class="service-tag update-tag">Update available</span>
 				}
-			</dd>
-			if data.UpdateAvail {
-				<span class="service-tag update-tag">Update available</span>
-			}
 			</div>
 		}
 		if data.Service.PublishEnabled && data.Service.PublishPort > 0 {
 			<div>
-				<dt>Published HTTP</dt>
+				@summaryLabel("Published HTTP", "summary-http", "M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0ZM3 12h18m-9-9c5 5 5 13 0 18-5-5-5-13 0-18Z")
 				<dd>
 					if data.PublishStatus == "active" && data.PublishURL != "" {
 						<a href={ templ.SafeURL(data.PublishURL) } target="_blank" rel="noopener noreferrer">Open (:{ strconvItoa(data.Service.PublishPort) })</a>
