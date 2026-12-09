@@ -11,23 +11,56 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/distribution/reference"
 	"github.com/docker/docker/api/types/container"
 	"github.com/docker/docker/api/types/image"
 	"github.com/docker/docker/api/types/mount"
 	"github.com/docker/docker/api/types/network"
+	"github.com/docker/docker/api/types/registry"
 	"github.com/docker/docker/api/types/volume"
 	"github.com/docker/docker/errdefs"
 	"github.com/docker/go-connections/nat"
+	"github.com/google/go-containerregistry/pkg/authn"
+	"github.com/google/go-containerregistry/pkg/name"
 )
 
 func (r *realClient) Pull(ctx context.Context, imageRef string) error {
-	stream, err := r.cli.ImagePull(ctx, imageRef, image.PullOptions{})
+	registryAuth, err := pullRegistryAuth(ctx, imageRef)
+	if err != nil {
+		return fmt.Errorf("resolve image pull credentials: %w", err)
+	}
+	stream, err := r.cli.ImagePull(ctx, imageRef, image.PullOptions{RegistryAuth: registryAuth})
 	if err != nil {
 		return managedError(err)
 	}
 	defer stream.Close()
 	_, err = io.Copy(io.Discard, stream)
 	return managedError(err)
+}
+
+func pullRegistryAuth(ctx context.Context, imageRef string) (string, error) {
+	// Match the Docker SDK's registry selection, including Docker Hub shorthand.
+	ref, err := reference.ParseNormalizedNamed(imageRef)
+	if err != nil {
+		return "", err
+	}
+	host, err := name.NewRegistry(reference.Domain(ref))
+	if err != nil {
+		return "", err
+	}
+	authenticator, err := authn.Resolve(ctx, authn.DefaultKeychain, host.Repo(reference.Path(ref)))
+	if err != nil || authenticator == authn.Anonymous {
+		return "", err
+	}
+	auth, err := authn.Authorization(ctx, authenticator)
+	if err != nil {
+		return "", err
+	}
+	return registry.EncodeAuthConfig(registry.AuthConfig{
+		ServerAddress: host.RegistryStr(),
+		Username:      auth.Username, Password: auth.Password, Auth: auth.Auth,
+		IdentityToken: auth.IdentityToken, RegistryToken: auth.RegistryToken,
+	})
 }
 
 func (r *realClient) InspectContainer(ctx context.Context, name string) (ManagedContainer, error) {
