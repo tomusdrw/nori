@@ -313,7 +313,7 @@ templates: **Single container** and **Application with PostgreSQL**. Template
 configuration is a versioned, non-secret JSON object stored separately from the
 encrypted `.env` document. The Dashboard provides a read-only action preview;
 MCP provides the same structure through `template_config` and
-`preview_service_template`.
+`preview_service_template`. Agents can call `get_deployment_template_guide` to choose a template and propose missing patterns.
 
 For a single container, configure an internal port, restart policy, optional
 serving/proxy network, named-volume mounts, and exactly one bounded health URL
@@ -738,7 +738,7 @@ Service tools include `list_services`, `get_service`, `create_service`,
 `update_service`, `delete_service`, `start_service`, `stop_service`,
 `deploy_service`, `list_deployments`, `get_deployment`, `get_container_logs`,
 `get_service_environment`, `set_service_environment`, `set_service_secret`,
-`get_nginx_proxy_guide`, `preview_service_template`, `convert_service_to_custom`, `get_service_backup_policy`,
+`get_deployment_template_guide`, `get_nginx_proxy_guide`, `preview_service_template`, `convert_service_to_custom`, `get_service_backup_policy`,
 `update_service_backup_policy`, `create_service_backup`, `list_service_backups`,
 `retry_service_backup_upload`, `get_service_resources`, `update_service_resource_settings`,
 and `list_service_config_revisions`. MCP also provides instance resource

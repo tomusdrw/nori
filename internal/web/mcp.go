@@ -29,6 +29,11 @@ import (
 //go:embed nginx-proxy.md
 var nginxProxyGuide string
 
+//go:embed deployment-templates.md
+var deploymentTemplateGuide string
+
+const templateGuideHint = "Prefer a standard single_container or postgres template when it fits. Call get_deployment_template_guide for selection, configuration, and how to propose a missing reusable template in the Nori GitHub issues."
+
 const nginxProxyGuideHint = "For HTTP services behind nginx-proxy, call get_nginx_proxy_guide for a managed blue-green template or a custom-script maintenance page."
 
 const mcpLogLimit = 256 * 1024
@@ -158,7 +163,7 @@ func addNoriTool[I any](s *Server, server *mcp.Server, name, description, scope 
 		// retrieved with a dedicated OAuth scope and must remain byte-exact.
 		revision, isRevision := any(in).(mcpConfigRevision)
 		switch name {
-		case "get_nginx_proxy_guide":
+		case "get_nginx_proxy_guide", "get_deployment_template_guide":
 			// Static embedded documentation. Preserve examples even if a dotenv
 			// value coincides with a sample port, command, or HTTP status code.
 			return nil, out, nil
@@ -191,10 +196,13 @@ func addNoriTool[I any](s *Server, server *mcp.Server, name, description, scope 
 
 func (s *Server) newMCPHandler() http.Handler {
 	server := mcp.NewServer(&mcp.Implementation{Name: "nori", Version: "1.0.0"}, &mcp.ServerOptions{
-		Instructions: "When creating or updating a service, use its optional description to explain the service's purpose and relevant deployment-specific information, such as its environment, domains, dependencies, persistent storage, and operational notes. Keep it accurate as deployments change, preserve relevant existing context, and never include secrets or credentials. Dashboard groups are for organizing services. Honor the user's group choice. Otherwise use list_services to find established group names and match services that belong to the same application, stack, project, or environment when the relationship is clear. For example, place an application's API and worker together. A shared image or container network alone is insufficient. Reuse the exact existing name where possible. Leave unrelated or ambiguous services in Ungrouped, preserve existing assignments unless a move is intended, and never include secrets in a group name. For exposing a service's HTTP UI or API through Nori's port pool, call get_publish_pool first to check whether publishing is configured and ports are available; set publish_enabled and publish_container_port on create_service/update_service (publish_require_auth defaults to true). Managed templates join the publish network automatically; custom/manual scripts receive NORI_PUBLISH_NETWORK, NORI_PUBLISH_PORT, and NORI_PUBLISH_TARGET_PORT and should attach the container to $NORI_PUBLISH_NETWORK and listen on 0.0.0.0:$NORI_PUBLISH_TARGET_PORT. " + mcpBackupInstructions + " " + nginxProxyGuideHint,
+		Instructions: "When creating or updating a service, use its optional description to explain the service's purpose and relevant deployment-specific information, such as its environment, domains, dependencies, persistent storage, and operational notes. Keep it accurate as deployments change, preserve relevant existing context, and never include secrets or credentials. Dashboard groups are for organizing services. Honor the user's group choice. Otherwise use list_services to find established group names and match services that belong to the same application, stack, project, or environment when the relationship is clear. For example, place an application's API and worker together. A shared image or container network alone is insufficient. Reuse the exact existing name where possible. Leave unrelated or ambiguous services in Ungrouped, preserve existing assignments unless a move is intended, and never include secrets in a group name. For exposing a service's HTTP UI or API through Nori's port pool, call get_publish_pool first to check whether publishing is configured and ports are available; set publish_enabled and publish_container_port on create_service/update_service (publish_require_auth defaults to true). Managed templates join the publish network automatically; custom/manual scripts receive NORI_PUBLISH_NETWORK, NORI_PUBLISH_PORT, and NORI_PUBLISH_TARGET_PORT and should attach the container to $NORI_PUBLISH_NETWORK and listen on 0.0.0.0:$NORI_PUBLISH_TARGET_PORT. " + mcpBackupInstructions + " " + templateGuideHint + " " + nginxProxyGuideHint,
 	})
 	addNoriTool(s, server, "get_nginx_proxy_guide", "Read setup examples for managed blue-green deployments and HTTPS maintenance pages on an external nginx-proxy for custom-script services.", mcpauth.ScopeRead, func(context.Context, struct{}) (any, error) {
 		return map[string]string{"guide": nginxProxyGuide}, nil
+	})
+	addNoriTool(s, server, "get_deployment_template_guide", "Choose a standard deployment template, configure and preview it, or propose a missing template for a reusable deployment pattern.", mcpauth.ScopeRead, func(context.Context, struct{}) (any, error) {
+		return map[string]string{"guide": deploymentTemplateGuide}, nil
 	})
 	s.addMCPBackupTools(server)
 	s.addMCPBackupAdministration(server)
@@ -218,7 +226,7 @@ func (s *Server) newMCPHandler() http.Handler {
 		}
 		return map[string]any{"service": svc, "containers": containers, "publish_status": s.publishStatus(svc)}, nil
 	})
-	addNoriTool(s, server, "create_service", "Create a Custom-script, manual_script, or structured template service. manual_script runs only when explicitly requested and does not require a watched image. Template configuration never includes environment values. Optionally opt into Nori's HTTP publish port pool via publish_enabled and publish_container_port (see get_publish_pool). Review backups with get_service_backup_policy after creating a service with persistent data. "+nginxProxyGuideHint, mcpauth.ScopeWrite, func(ctx context.Context, in mcpCreate) (any, error) {
+	addNoriTool(s, server, "create_service", "Create a Custom-script, manual_script, or structured template service. manual_script runs only when explicitly requested and does not require a watched image. Template configuration never includes environment values. Optionally opt into Nori's HTTP publish port pool via publish_enabled and publish_container_port (see get_publish_pool). Review backups with get_service_backup_policy after creating a service with persistent data. "+templateGuideHint+" "+nginxProxyGuideHint, mcpauth.ScopeWrite, func(ctx context.Context, in mcpCreate) (any, error) {
 		if in.Policy == "" {
 			in.Policy = string(store.PolicyManual)
 		}
@@ -255,7 +263,7 @@ func (s *Server) newMCPHandler() http.Handler {
 		s.reconcilePublish(ctx)
 		return svc, nil
 	})
-	addNoriTool(s, server, "update_service", "Update supplied service fields. Names are immutable and omitted fields are preserved. Selecting manual_script sets the policy to manual and clears the watched image and schedule. Review the backup policy when persistent storage changes. "+nginxProxyGuideHint, mcpauth.ScopeWrite, func(ctx context.Context, in mcpUpdate) (any, error) {
+	addNoriTool(s, server, "update_service", "Update supplied service fields. Names are immutable and omitted fields are preserved. Selecting manual_script sets the policy to manual and clears the watched image and schedule. Review the backup policy when persistent storage changes. "+templateGuideHint+" "+nginxProxyGuideHint, mcpauth.ScopeWrite, func(ctx context.Context, in mcpUpdate) (any, error) {
 		if in.ExpectedConfigVersion <= 0 {
 			return nil, errors.New("expected_config_version is required")
 		}

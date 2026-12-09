@@ -357,6 +357,11 @@ watched image and cron expression and selects the manual policy. Supply
 
 ## Deployment templates
 
+Prefer a standard template whenever it covers the deployment. Call
+`get_deployment_template_guide` with `{}` and `nori:read` for examples,
+migration checks and how to suggest a missing template in the Nori GitHub
+issues. [Read the agent guide.](../internal/web/deployment-templates.md)
+
 When creating an HTTP service behind nginx-proxy, call `get_nginx_proxy_guide`
 with `{}` and `nori:read`. The session instructions and the descriptions of
 `create_service` and `update_service` point to this tool. It returns a complete

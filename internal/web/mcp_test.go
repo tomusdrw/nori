@@ -60,18 +60,18 @@ func TestMCPServiceLifecycleAndScopes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(listed.Tools) != 45 {
+	if len(listed.Tools) != 46 {
 		t.Fatalf("tools=%d", len(listed.Tools))
 	}
-	if !strings.Contains(session.InitializeResult().Instructions, "get_nginx_proxy_guide") {
-		t.Fatal("a new MCP session cannot discover the nginx-proxy guide")
+	if !strings.Contains(session.InitializeResult().Instructions, templateGuideHint) || !strings.Contains(session.InitializeResult().Instructions, "get_nginx_proxy_guide") {
+		t.Fatal("a new MCP session cannot discover the deployment guides")
 	}
 	for _, tool := range listed.Tools {
 		if tool.Name != "create_service" && tool.Name != "update_service" {
 			continue
 		}
-		if !strings.Contains(tool.Description, "get_nginx_proxy_guide") {
-			t.Errorf("%s omits the nginx-proxy setup guide", tool.Name)
+		if !strings.Contains(tool.Description, templateGuideHint) || !strings.Contains(tool.Description, "get_nginx_proxy_guide") {
+			t.Errorf("%s omits deployment guidance", tool.Name)
 		}
 		schema, err := json.Marshal(tool.InputSchema)
 		if err != nil {
@@ -161,6 +161,10 @@ func TestMCPServiceLifecycleAndScopes(t *testing.T) {
 		t.Fatal(err)
 	}
 	scopes.Store("nori:read")
+	templateGuide := call("get_deployment_template_guide", map[string]any{}, false).StructuredContent.(map[string]any)["guide"].(string)
+	if !strings.Contains(templateGuide, "https://github.com/tomusdrw/nori/issues") {
+		t.Fatal("template guide omits the proposal destination")
+	}
 	guideResult := call("get_nginx_proxy_guide", map[string]any{}, false)
 	guide := guideResult.StructuredContent.(map[string]any)["guide"].(string)
 	if !strings.Contains(guide, "/etc/nginx/vhost.d/") || !strings.Contains(guide, "Retry-After") {
@@ -175,8 +179,28 @@ func TestMCPServiceLifecycleAndScopes(t *testing.T) {
 	call("create_service", createArgs, true)
 	scopes.Store("nori:write")
 	call("get_nginx_proxy_guide", map[string]any{}, true)
+	call("get_deployment_template_guide", map[string]any{}, true)
 	scopes.Store("nori:read nori:write nori:secrets")
 	call("create_service", createArgs, false)
+	blocks := strings.Split(templateGuide, "```json\n")
+	if len(blocks) != 3 {
+		t.Fatal("expected a single-container example and PostgreSQL settings")
+	}
+	readExample := func(block string) map[string]any {
+		t.Helper()
+		example, _, closed := strings.Cut(block, "\n```")
+		var args map[string]any
+		if !closed || json.Unmarshal([]byte(example), &args) != nil {
+			t.Fatal("invalid deployment template example")
+		}
+		return args
+	}
+	standard := readExample(blocks[1])
+	call("create_service", standard, false)
+	standard["name"] = "example-postgres"
+	standard["deployment_mode"] = "postgres"
+	standard["template_config"].(map[string]any)["postgres"] = readExample(blocks[2])
+	call("create_service", standard, false)
 	templateConfig := createArgs["template_config"].(map[string]any)
 	templateService, err := st.GetServiceByName(ctx, createArgs["name"].(string))
 	if err != nil {
