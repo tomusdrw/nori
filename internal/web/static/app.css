@@ -365,7 +365,19 @@ th a {
 .service-nav a { border-radius: 7px; padding: 7px 11px; color: var(--text-soft); font-size: .85rem; font-weight: 600; }
 .service-nav a:hover, .service-nav a[aria-current] { color: #cfc8ff; background: var(--primary-soft); }
 .backup-screen .service-nav { margin: 0; }
-.dashboard-summary.service-summary { margin-bottom: 20px; }
+.service-summary {
+  grid-template-columns: none;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
+  margin-bottom: 20px;
+}
+.service-summary dt { display: flex; align-items: center; gap: .45rem; }
+.service-summary dt svg { width: 1rem; height: 1rem; flex: none; }
+.summary-uptime { color: #80d5e0; }
+.summary-deploy { color: #b6a5ff; }
+.summary-artifact { color: #e5b982; }
+.summary-http { color: #90baff; }
+.service-summary dd a { color: #cfc8ff; text-decoration: underline; text-underline-offset: .18em; }
 .service-summary dd { font-size: 1.05rem; overflow-wrap: anywhere; }
 .service-summary .service-tag { display: inline-block; margin-top: 4px; }
 .service-runtime { display: grid; grid-template-columns: minmax(0,1.45fr) minmax(0,1fr); align-items: start; gap: 18px; margin-bottom: 18px; }
@@ -909,12 +921,13 @@ input[type="checkbox"], input[type="radio"] {
 .consent-actions { display: flex; gap: 8px; }
 @media (max-width: 900px) {
   .service-runtime { grid-template-columns: minmax(0,1fr); }
+  .service-summary { grid-auto-flow: row; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px 20px; }
+  .service-summary > div + div { padding-inline-start: 0; border-inline-start: 0; }
+  .service-summary > div:last-child:nth-child(odd) { grid-column: 1 / -1; }
 }
 @media (max-width: 600px) {
   .service-nav { gap: 0; }
   .service-nav a { padding-inline: 8px; }
-  .service-summary { grid-template-columns: repeat(2,minmax(0,1fr)); gap: 12px; }
-  .service-summary div:last-child { grid-column: 1 / -1; padding: 0; border: 0; }
   .service-summary dd { font-size: 1rem; }
   .service-log-panel .compact-heading, .backup-screen .panel-heading, .editor-panel .panel-heading { flex-wrap: wrap; gap: 8px; }
   .service-log-panel .heading-side { flex-direction: row-reverse; justify-content: space-between; width: 100%; }
