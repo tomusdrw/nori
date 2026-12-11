@@ -915,3 +915,24 @@ func TestLauncherUpPublishPortsBootstrapAndUpdate(t *testing.T) {
 		}
 	})
 }
+
+func TestRootlessSocketSurvivesUpdate(t *testing.T) {
+	runner := &fakeRunner{}
+	l := &Launcher{ConfigDir: t.TempDir(), Runner: runner}
+	mount := "/run/user/1000/podman/podman.sock:/var/run/docker.sock"
+	opts := UpOptions{Image: "ghcr.io/acme/nori:latest", AdminPasswordHash: "existing", Volumes: []string{mount}}
+	if err := l.Up(t.Context(), opts); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.Update(t.Context(), "sha256:new"); err != nil {
+		t.Fatal(err)
+	}
+	args := runner.calls[len(runner.calls)-1]
+	assertContainsArgs(t, args, mount)
+	assertContainsArgs(t, args, "NORI_DOCKER_SOCKET=/run/user/1000/podman/podman.sock")
+	for _, arg := range args {
+		if arg == "/var/run/docker.sock:/var/run/docker.sock" {
+			t.Fatal("replacement also mounts the system socket")
+		}
+	}
+}

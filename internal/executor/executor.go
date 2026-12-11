@@ -901,6 +901,9 @@ func (e *Executor) buildEnv(ctx context.Context, svc *store.Service, digest stri
 		)
 	}
 	if svc.IsSelf {
+		if socket := os.Getenv("NORI_DOCKER_SOCKET"); socket != "" {
+			env = append(env, "NORI_DOCKER_SOCKET="+socket)
+		}
 		for _, key := range []string{"NORI_CONFIG_VOLUME", "NORI_SELF_IMAGE"} {
 			value := os.Getenv(key)
 			if value == "" {

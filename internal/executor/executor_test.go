@@ -362,6 +362,7 @@ func TestDeploy_FailureCooldown(t *testing.T) {
 }
 
 func TestDeploy_SelfHandoffStaysRunningAndGetsLauncherEnv(t *testing.T) {
+	t.Setenv("NORI_DOCKER_SOCKET", "/run/user/1000/podman/podman.sock")
 	t.Setenv("NORI_CONFIG_VOLUME", "nori-config")
 	t.Setenv("NORI_SELF_IMAGE", "ghcr.io/acme/nori:latest")
 	st := openTestStore(t)
@@ -406,7 +407,7 @@ func TestDeploy_SelfHandoffStaysRunningAndGetsLauncherEnv(t *testing.T) {
 		t.Fatalf("self deployment was finalized before replacement: %+v", d)
 	}
 	joined := strings.Join(env, "\n")
-	for _, want := range []string{"NORI_CONFIG_VOLUME=nori-config", "NORI_SELF_IMAGE=ghcr.io/acme/nori:latest"} {
+	for _, want := range []string{"NORI_DOCKER_SOCKET=/run/user/1000/podman/podman.sock", "NORI_CONFIG_VOLUME=nori-config", "NORI_SELF_IMAGE=ghcr.io/acme/nori:latest"} {
 		if !strings.Contains(joined, want) {
 			t.Errorf("missing %q from handoff environment: %v", want, env)
 		}

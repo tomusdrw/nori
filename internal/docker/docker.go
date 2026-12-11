@@ -50,6 +50,10 @@ func DigestForImage(containers []Container, image string) string {
 			continue
 		}
 		if repository(container.Image) == want {
+			// A multi-platform index and its platform manifest may both appear in RepoDigests.
+			if _, digest, pinned := strings.Cut(container.Image, "@"); pinned && digest != "" {
+				return digest
+			}
 			return container.Digest
 		}
 	}

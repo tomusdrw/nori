@@ -4,6 +4,9 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"flag"
+	"os"
+	"strings"
 	"testing"
 
 	"nori/internal/launcher"
@@ -64,5 +67,29 @@ func TestRunUpPublishPortsFlags(t *testing.T) {
 	}
 	if spec.PublishPortMapping != "" || spec.PublishNetwork != "" {
 		t.Fatalf("expected cleared publish spec, got %+v", spec)
+	}
+}
+
+func TestUpHelpOmitsRuntimeSecrets(t *testing.T) {
+	for _, key := range []string{"NORI_ADMIN_HASH", "NORI_SESSION_KEY", "NORI_KEY"} {
+		t.Setenv(key, "runtime-secret-"+key)
+	}
+	output, err := os.CreateTemp(t.TempDir(), "help")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer output.Close()
+	original := os.Stderr
+	os.Stderr = output
+	defer func() { os.Stderr = original }()
+	if err := runUp(t.Context(), launcher.New(), []string{"--help"}); !errors.Is(err, flag.ErrHelp) {
+		t.Fatalf("help: %v", err)
+	}
+	help, err := os.ReadFile(output.Name())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(help), "runtime-secret-") {
+		t.Fatal("help includes an inherited credential")
 	}
 }
