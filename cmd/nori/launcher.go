@@ -56,6 +56,10 @@ func runUp(ctx context.Context, l *launcher.Launcher, args []string) error {
 	encryptionKey := fs.String("key", os.Getenv("NORI_KEY"), "existing base64 encryption key (migration only)")
 	sessionKey := fs.String("session-key", os.Getenv("NORI_SESSION_KEY"), "existing base64 session key (migration only)")
 	adminHash := fs.String("admin-password-hash", os.Getenv("NORI_ADMIN_HASH"), "bcrypt admin password hash for non-interactive bootstrap")
+	// FlagSet prints DefValue in usage, including after a parsing error.
+	for _, name := range []string{"key", "session-key", "admin-password-hash"} {
+		fs.Lookup(name).DefValue = ""
+	}
 	var ports stringList
 	fs.Var(&ports, "port", "host:container port mapping (repeatable)")
 	var volumes stringList

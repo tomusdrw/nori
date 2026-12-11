@@ -18,6 +18,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 
@@ -34,6 +35,7 @@ const (
 	DefaultConfigVolume = "nori-config"
 	DefaultDataVolume   = "nori-data"
 	DefaultContainer    = "nori"
+	dockerSocket        = "/var/run/docker.sock"
 	DefaultPort         = "8080:8080"
 	serviceLabel        = "nori.service"
 )
@@ -384,7 +386,7 @@ func (l *Launcher) bootstrap(opts UpOptions) (RunSpec, error) {
 		PublishPortMapping: publishMapping,
 		PublishNetwork:     publishNetwork,
 		Volumes: appendVolumes([]string{
-			"/var/run/docker.sock:/var/run/docker.sock",
+			dockerSocket + ":" + dockerSocket,
 			opts.DataVolume + ":/data",
 			opts.ConfigVolume + ":/config",
 		}, opts.Volumes),
@@ -477,6 +479,7 @@ func (l *Launcher) runContainer(ctx context.Context, spec RunSpec, image string,
 		args = append(args, "--label", key+"="+spec.Labels[key])
 	}
 	args = append(args,
+		"-e", "NORI_DOCKER_SOCKET="+socketSource(spec.Volumes),
 		"-e", "NORI_CONFIG_VOLUME="+spec.ConfigVolume,
 		"-e", "NORI_SELF_CONTAINER="+spec.ContainerName,
 		"-e", "NORI_SELF_IMAGE="+spec.Image,
@@ -545,7 +548,7 @@ func validateSpec(spec RunSpec) error {
 	if strings.TrimSpace(spec.Restart) == "" {
 		return errors.New("launcher run spec restart is required")
 	}
-	if !contains(spec.Volumes, "/var/run/docker.sock:/var/run/docker.sock") {
+	if !filepath.IsAbs(socketSource(spec.Volumes)) {
 		return errors.New("launcher run spec must mount /var/run/docker.sock")
 	}
 	if !contains(spec.Volumes, spec.ConfigVolume+":/config") {
@@ -681,7 +684,7 @@ func (l *Launcher) applyOverrides(spec *RunSpec, opts UpOptions) error {
 			return err
 		}
 		merged := appendVolumes(spec.Volumes, opts.Volumes)
-		if len(merged) != len(spec.Volumes) {
+		if !slices.Equal(merged, spec.Volumes) {
 			spec.Volumes = merged
 			changed = true
 		}
@@ -903,7 +906,7 @@ func validateEnvironmentValue(value string) error {
 
 func isProtectedEnvironmentKey(key string) bool {
 	switch key {
-	case "NORI_KEY", "NORI_SESSION_KEY", "NORI_ADMIN_HASH", "NORI_CONFIG_VOLUME", "NORI_SELF_CONTAINER", "NORI_SELF_IMAGE", "NORI_PUBLISH_PORT_RANGE", "NORI_PUBLISH_NETWORK", updateReportEnv:
+	case "NORI_KEY", "NORI_SESSION_KEY", "NORI_ADMIN_HASH", "NORI_CONFIG_VOLUME", "NORI_SELF_CONTAINER", "NORI_SELF_IMAGE", "NORI_DOCKER_SOCKET", "NORI_PUBLISH_PORT_RANGE", "NORI_PUBLISH_NETWORK", updateReportEnv:
 		return true
 	default:
 		return false
@@ -914,13 +917,32 @@ func isProtectedEnvironmentKey(key string) bool {
 // present appended, preserving order. Deduplication keeps repeated `up`
 // invocations idempotent so Docker never sees a duplicate mount point.
 func appendVolumes(existing, extra []string) []string {
-	out := existing
+	out := slices.Clone(existing)
 	for _, v := range extra {
+		if _, socket := socketMount(v); socket {
+			out = slices.DeleteFunc(out, func(m string) bool { _, ok := socketMount(m); return ok })
+		}
 		if !contains(out, v) {
 			out = append(out, v)
 		}
 	}
 	return out
+}
+
+// The socket path in a bind mount is resolved on the engine host.
+func socketMount(mount string) (string, bool) {
+	source, rest, _ := strings.Cut(mount, ":")
+	dest, _, _ := strings.Cut(rest, ":")
+	return source, dest == dockerSocket
+}
+
+func socketSource(volumes []string) string {
+	for _, mount := range volumes {
+		if source, ok := socketMount(mount); ok {
+			return source
+		}
+	}
+	return ""
 }
 
 // validateVolumeMounts rejects entries that would corrupt the docker run

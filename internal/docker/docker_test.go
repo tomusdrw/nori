@@ -36,3 +36,10 @@ func TestDigestForImageDuringManagedRollout(t *testing.T) {
 		t.Errorf("rollout digest = %q, want sha256:current", got)
 	}
 }
+
+func TestDigestForImagePrefersRunningManifestPin(t *testing.T) {
+	cs := []Container{{Image: "ghcr.io/acme/app@sha256:index", Digest: "sha256:platform"}}
+	if got := DigestForImage(cs, "ghcr.io/acme/app:latest"); got != "sha256:index" {
+		t.Fatalf("got %q, want running index", got)
+	}
+}

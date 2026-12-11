@@ -15,7 +15,7 @@ var ErrTemplateDatabaseMigrationRequired = errors.New("template database identit
 const (
 	SelfServiceName  = "nori"
 	SelfDeployScript = `docker run --rm -d \
-  -v /var/run/docker.sock:/var/run/docker.sock \
+  -v "${NORI_DOCKER_SOCKET:-/var/run/docker.sock}:/var/run/docker.sock" \
   -v "$NORI_CONFIG_VOLUME:/config" \
   -e NORI_AUTO_UPDATE_NOTICE \
   "$NORI_SELF_IMAGE@$TARGET_DIGEST" \

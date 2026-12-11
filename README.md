@@ -849,6 +849,11 @@ The launcher also sets `NORI_CONFIG_VOLUME`, `NORI_SELF_CONTAINER`,
 `NORI_PUBLISH_PORT_RANGE` and `NORI_PUBLISH_NETWORK`; do not set only some of
 these manually.
 
+For rootless Podman, mount its user socket into the launcher at
+`/var/run/docker.sock` and also pass
+`--volume "$XDG_RUNTIME_DIR/podman/podman.sock:/var/run/docker.sock"` to
+`up`. Nori reuses the host path for the detached updater and its replacement.
+
 ## Self-updates
 
 Launcher-managed installations automatically add a protected **nori**
