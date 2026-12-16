@@ -176,7 +176,7 @@ templ serviceFormContent(form ServiceFormData, csrf string, isEdit bool, action 
 				<div>
 					<h2>Deployment script</h2>
 					<p data-manual-script-help hidden?={ !form.ManualScript }>Runs with <code>$SERVICE</code>, <code>$ENV_FILE</code> and your service environment variables. Image and digest variables are unavailable.</p>
-					<p data-image-script-help hidden?={ form.ManualScript }>Runs with <code>$SERVICE</code>, <code>$IMAGE</code>, <code>$TARGET_IMAGE</code>, <code>$TARGET_DIGEST</code> and <code>$ENV_FILE</code> injected.</p>
+					<p data-image-script-help hidden?={ form.ManualScript }>Runs with <code>$SERVICE</code>, <code>$IMAGE</code>, <code>$TARGET_IMAGE</code>, <code>$TARGET_DIGEST</code> and <code>$ENV_FILE</code> injected. Pull and run <code>$TARGET_IMAGE</code> to support rollback.</p>
 				</div>
 				<div class="panel-heading-actions">
 					<div class="editor-health" data-validation-status="bash"><span class="validation-dot"></span><span data-validation-message>Checking Bash…</span></div>

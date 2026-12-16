@@ -20,6 +20,7 @@ type ServiceView struct {
 	RecentLogs      string
 	UpdateAvailable bool
 	Managed         bool
+	RollbackActive  bool
 	ManualScript    bool
 	PublishPort     int
 	PublishURL      string

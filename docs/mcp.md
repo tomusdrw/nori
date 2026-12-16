@@ -333,6 +333,38 @@ also `nori:secrets` for environment revisions. It writes archived values
 without returning them. Applying a revision saves the configuration.
 Use `deploy_service` when you are ready to deploy.
 
+## Deployment rollback
+
+1. Call `get_service` with `service_id` and `nori:read`. Use the `ID` from
+   `rollback_target`, which searches the full deployment history. A `null`
+   result means no eligible version is available. To choose another version,
+   use an entry marked `can_rollback: true` in `list_deployments`. Check that
+   the image can use the current data.
+2. Call `rollback_service` with `nori:write` and the selected deployment's
+   `ID`, for example `{"service_id":7,"deployment_id":42}`. The server
+   validates ownership, status, digest and repository under the same service
+   lock used for deployments and backups. Manual scripts and the launcher
+   self-service are excluded.
+3. Poll `get_deployment` with the **new** `deployment_id` and `nori:read`.
+   The new run has trigger `rollback` and records its source in `rollback_of`.
+
+The [image rollback](../README.md#roll-back-a-deployment) uses the current
+template or script and current environment. It supplies a pinned image to
+custom scripts and leaves persistent data in place. It resumes monitoring
+on acceptance. On success, `get_service` and `list_services` report
+`rollback_active: true`. This pauses both automatic and scheduled deployments
+until a regular `deploy_service` succeeds. Starting containers alone keeps
+this pause in effect.
+
+The dashboard and MCP share `executor.RollbackImage` and
+`executor.PreviousImage` in `internal/executor/rollback.go`. A successful
+latest deployment excludes all runs of that digest. After a failure the
+same digest is eligible again. The executor checks the latest run under
+the service lock before starting. Refresh `get_service` if a previously
+eligible target is rejected. The pause follows the most recent **successful**
+trigger in `internal/store/service.go`, so a failed manual deployment leaves
+the pause intact.
+
 ## Manual script services
 
 To register a script for explicit execution, call `create_service` with these arguments:
@@ -490,6 +522,6 @@ boundaries; test-suite success alone is not an external audit.
 
 ## Manually stopped services
 
-Use `stop_service` to stop the containers and suspend outage alerts, startup checks after Nori updates, and automatic or scheduled deployments. The state survives restarts. A successful `start_service` or an accepted manual `deploy_service` resumes monitoring and enables the configured deployment policy. These operations require `nori:write`. Inspect `manually_stopped` through `list_services` or `get_service` with `nori:read`.
+Use `stop_service` to stop the containers and suspend outage alerts, startup checks after Nori updates, and automatic or scheduled deployments. The state survives restarts. A successful `start_service` or an accepted manual `deploy_service` resumes monitoring and enables the configured deployment policy unless a [rollback](#deployment-rollback) is active. These operations require `nori:write`. Inspect `manually_stopped` through `list_services` or `get_service` with `nori:read`.
 
 The stop flag records an operator action. Keep it independent of Docker container state, temporary stops during backups, and service configuration revisions. A rejected deployment or failed Start leaves the flag in place.

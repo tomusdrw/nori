@@ -15,6 +15,20 @@ templ summaryLabel(label, iconClass, path string) {
 	</dt>
 }
 
+templ rollbackButton(action rollbackAction, csrf string, compact bool) {
+	<form method="post" class="inline-form" action={ templ.SafeURL("/services/" + action.ServiceName + "/deployments/" + strconvItoa64(action.ID) + "/rollback") }
+		data-confirm={ action.Confirmation } onsubmit="return confirm(this.dataset.confirm)">
+		<input type="hidden" name="csrf_token" value={ csrf }/>
+		<button class={ "button button-secondary", templ.KV("button-small", compact) } type="submit" aria-label={ "Roll back to deployment #" + strconvItoa64(action.ID) }>
+			if compact {
+				Roll back
+			} else {
+				Roll back to #{ strconvItoa64(action.ID) }
+			}
+		</button>
+	</form>
+}
+
 templ serviceDetailContent(data ServiceDetailData, csrf string) {
 	<div class="breadcrumb"><a href="/">← All services</a></div>
 	<section class="detail-heading">
@@ -40,11 +54,19 @@ templ serviceDetailContent(data ServiceDetailData, csrf string) {
 			if data.Service.Description != "" {
 				<p class="service-description">{ data.Service.Description }</p>
 			}
+			if data.RollbackActive && !data.Service.ManualScript {
+				<p class="service-description">Automatic deployments are paused after rollback. Deploy the latest image successfully to resume.</p>
+			}
 		</div>
 		<div class="action-row">
+			if data.Previous.ID != 0 {
+				@rollbackButton(data.Previous, csrf, false)
+			}
 			<form method="post" action={ templ.SafeURL("/services/" + data.Service.Name + "/deploy") } class="inline-form">
 				<input type="hidden" name="csrf_token" value={ csrf }/>
-				if data.UpdateAvail {
+				if data.RollbackActive && !data.Service.ManualScript {
+					<button class="button button-secondary" type="submit">Deploy latest</button>
+				} else if data.UpdateAvail {
 					<button class="button button-primary" type="submit">Update</button>
 				} else if data.Service.ManualScript {
 					<button class="button button-secondary" type="submit">Run script</button>
@@ -130,7 +152,7 @@ templ serviceDetailContent(data ServiceDetailData, csrf string) {
 				</ul>
 			}
 			if data.ManuallyStopped {
-				<p class="panel-body">Manually stopped. Start or deploy this service to resume monitoring and automatic deployments.</p>
+				<p class="panel-body">Manually stopped. Start or deploy this service to resume monitoring.</p>
 			}
 			<div class="container-actions">
 				<form method="post" action={ templ.SafeURL("/services/" + data.Service.Name + "/start") } class="inline-form">
@@ -144,14 +166,18 @@ templ serviceDetailContent(data ServiceDetailData, csrf string) {
 			</div>
 		</section>
 	</div>
-	<section class="panel detail-panel history-panel service-records">
+	<section id="deployments" class="panel detail-panel history-panel service-records">
 		<div class="panel-heading compact-heading">
 			<div><h2>Deployment history</h2></div>
 			<span class="count-pill">{ strconvItoa(len(data.Deployments)) }</span>
 		</div>
 		<div class="table-wrap">
 			<table>
-				<thead><tr><th>Deployment</th><th>Trigger</th><th>Target</th><th>Status</th><th>Started</th></tr></thead>
+				<thead><tr><th>Deployment</th><th>Trigger</th><th>Target</th><th>Status</th><th>Started</th>
+					if data.Previous.ID != 0 {
+						<th>Action</th>
+					}
+				</tr></thead>
 				<tbody>
 					if len(data.Deployments) == 0 {
 						<tr><td colspan="5" class="empty-cell">No deployments yet.</td></tr>
@@ -159,10 +185,23 @@ templ serviceDetailContent(data ServiceDetailData, csrf string) {
 					for _, d := range data.Deployments {
 						<tr>
 							<td class="table-primary"><a href={ templ.SafeURL("/deployments/" + strconvItoa64(d.ID)) }>#{ strconvItoa64(d.ID) }</a></td>
-							<td data-label="Trigger">{ d.Trigger }</td>
+							<td data-label="Trigger">
+								if d.RollbackOf != 0 {
+									Rollback to <a href={ templ.SafeURL("/deployments/" + strconvItoa64(d.RollbackOf)) }>#{ strconvItoa64(d.RollbackOf) }</a>
+								} else {
+									{ d.Trigger }
+								}
+							</td>
 							<td data-label="Target"><code>{ shortDigest(d.TargetDigest) }</code></td>
 							<td data-label="Status"><span class={ "badge badge-deploy badge-deploy-" + d.Status }>{ d.Status }</span></td>
 							<td data-label="Started">{ d.StartedAt }</td>
+							if data.Previous.ID != 0 {
+								<td>
+									if d.Rollback.ID != 0 {
+										@rollbackButton(d.Rollback, csrf, true)
+									}
+								</td>
+							}
 						</tr>
 					}
 				</tbody>
@@ -254,15 +293,23 @@ templ logConnection() {
 }
 
 templ DeploymentPage(progress deploymentProgressView, csrf string) {
-	@Layout("Deployment", "Services", csrf, deploymentContent(progress))
+	@Layout("Deployment", "Services", csrf, deploymentContent(progress, csrf))
 }
 
-templ deploymentContent(progress deploymentProgressView) {
-	<div class="breadcrumb"><a href="/">← Dashboard</a></div>
+templ deploymentContent(progress deploymentProgressView, csrf string) {
+	if progress.ServiceName != "" {
+		<div class="breadcrumb"><a href={ templ.SafeURL("/services/" + progress.ServiceName + "#deployments") }>← { progress.ServiceName } deployment history</a></div>
+	} else {
+		<div class="breadcrumb"><a href="/">← Dashboard</a></div>
+	}
 	<section class="page-heading">
 		<div>
 			<h1>Deployment #{ strconvItoa64(progress.ID) }</h1>
-			<p class="page-subtitle">Combined output from the deployment script.</p>
+			if progress.RollbackOf != 0 {
+				<p class="page-subtitle">Rollback to deployment #{ strconvItoa64(progress.RollbackOf) } · <code>{ shortDigest(progress.TargetDigest) }</code></p>
+			} else {
+				<p class="page-subtitle">Combined output from the deployment script.</p>
+			}
 		</div>
 	</section>
 	<section class="panel detail-panel log-panel deployment-log-panel" data-log-panel hx-request='{"timeout":8000}'>
@@ -272,11 +319,11 @@ templ deploymentContent(progress deploymentProgressView) {
 				@logConnection()
 			}
 		</div>
-		@deploymentLog(progress)
+		@deploymentLog(progress, csrf)
 	</section>
 }
 
-templ deploymentLog(progress deploymentProgressView) {
+templ deploymentLog(progress deploymentProgressView, csrf string) {
 	<div id="deploy-log" data-log-refresh
 		if progress.Poll {
 			hx-get={ templ.SafeURL("/deployments/" + strconvItoa64(progress.ID) + "/stream") }
@@ -291,6 +338,9 @@ templ deploymentLog(progress deploymentProgressView) {
 			}
 			if progress.Explanation != "" {
 				<span>{ progress.Explanation }</span>
+			}
+			if progress.Rollback.ID != 0 {
+				@rollbackButton(progress.Rollback, csrf, false)
 			}
 		</div>
 		if progress.Log != "" {

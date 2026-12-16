@@ -92,6 +92,14 @@ func TestReloadLiveServices(t *testing.T) {
 		t.Fatal("unchanged job was reset")
 	}
 	stale := s.cron.Entry(first.id).Job
+	// A callback queued before a successful rollback must honor the pause.
+	if err := st.CreateDeployment(ctx, &store.Deployment{ServiceID: svc.ID, Trigger: store.TriggerRollback, Status: store.DeploySuccess}); err != nil {
+		t.Fatal(err)
+	}
+	stale.Run()
+	if err := st.CreateDeployment(ctx, &store.Deployment{ServiceID: svc.ID, Trigger: store.TriggerManual, Status: store.DeploySuccess}); err != nil {
+		t.Fatal(err)
+	}
 	svc.CronExpr = "0 4 * * *"
 	if err := st.UpdateService(ctx, svc); err != nil {
 		t.Fatal(err)

@@ -93,6 +93,8 @@ type ServiceDetailData struct {
 	PublishStatus   string
 	Containers      []ContainerView
 	Deployments     []DeploymentView
+	Previous        rollbackAction
+	RollbackActive  bool
 }
 
 type ContainerView struct {
@@ -105,6 +107,8 @@ type DeploymentView struct {
 	ID           int64
 	Trigger      string
 	TargetDigest string
+	Rollback     rollbackAction
+	RollbackOf   int64
 	Status       string
 	StartedAt    string
 }

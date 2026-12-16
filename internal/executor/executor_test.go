@@ -186,7 +186,7 @@ func TestBuildEnv_UsesCompleteDotenvFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	ex := New(st, &fakeRunner{}, nil, 0)
-	env, envFile, err := ex.buildEnv(ctx, svc, "sha256:abc")
+	env, envFile, err := ex.buildEnv(ctx, svc, &store.Deployment{TargetDigest: "sha256:abc", TargetImage: pinnedImage(svc.WatchedImage, "sha256:abc")})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -210,7 +210,7 @@ func TestBuildEnv_InjectsImageAndEnvFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	ex := New(st, &fakeRunner{}, nil, 0)
-	env, envFile, err := ex.buildEnv(ctx, svc, "sha256:abc")
+	env, envFile, err := ex.buildEnv(ctx, svc, &store.Deployment{TargetDigest: "sha256:abc", TargetImage: pinnedImage(svc.WatchedImage, "sha256:abc")})
 	if err != nil {
 		t.Fatal(err)
 	}

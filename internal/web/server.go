@@ -163,6 +163,7 @@ func NewServer(st *store.Store, dk docker.Client, ex *executor.Executor, pl *pol
 		r.Post("/services/{name}/convert-to-custom", s.handleConvertToCustom)
 		r.Post("/services/{name}/delete", s.handleServiceDelete)
 		r.Post("/services/{name}/deploy", s.handleDeploy)
+		r.Post("/services/{name}/deployments/{id}/rollback", s.handleRollback)
 		r.Post("/services/{name}/start", s.handleStart)
 		r.Post("/services/{name}/stop", s.handleStop)
 		r.Get("/services/{name}/logs/stream", s.handleLogsStream)
@@ -620,7 +621,7 @@ func (s *Server) loadViews(ctx context.Context) ([]ServiceView, error) {
 		if svc.DeploymentMode != store.DeploymentModeManualScript {
 			latest = s.poller.CachedDigest(svc.Name)
 		}
-		deploys, err := s.store.ListDeployments(ctx, svc.ID, 1)
+		deploys, err := s.store.ListDeploymentSummaries(ctx, svc.ID, 1)
 		if err != nil {
 			return nil, err
 		}
@@ -640,6 +641,7 @@ func (s *Server) loadViews(ctx context.Context) ([]ServiceView, error) {
 			LastDeploy:     lastDeploy,
 			RecentLogs:     s.recentLogs(ctx, cs, 6),
 			Managed:        svc.IsSelf,
+			RollbackActive: svc.RollbackActive,
 			ManualScript:   svc.DeploymentMode == store.DeploymentModeManualScript,
 			PublishStatus:  s.publishStatus(svc),
 		}
@@ -1005,7 +1007,8 @@ func (s *Server) handleDeployment(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
-	_ = DeploymentPage(s.deploymentProgress(r.Context(), d), s.csrf(r)).Render(r.Context(), w)
+	progress := s.deploymentProgress(r.Context(), d, true)
+	_ = DeploymentPage(progress, s.csrf(r)).Render(r.Context(), w)
 }
 
 func (s *Server) handleDeploymentStream(w http.ResponseWriter, r *http.Request) {
@@ -1022,7 +1025,7 @@ func (s *Server) handleDeploymentStream(w http.ResponseWriter, r *http.Request) 
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Nori-Log-Refresh", "ok")
-	_ = deploymentLog(s.deploymentProgress(r.Context(), d)).Render(r.Context(), w)
+	_ = deploymentLog(s.deploymentProgress(r.Context(), d, false), s.csrf(r)).Render(r.Context(), w)
 }
 
 // handleLogsStream serves the service detail page's log panel as a fragment:
@@ -1152,16 +1155,30 @@ func (s *Server) buildDetail(ctx context.Context, svc *store.Service) (ServiceDe
 	if svc.DeploymentMode != store.DeploymentModeManualScript {
 		latest = s.poller.CachedDigest(svc.Name)
 	}
-	deploys, err := s.store.ListDeployments(ctx, svc.ID, 20)
+	deploys, err := s.store.ListDeploymentSummaries(ctx, svc.ID, 20)
 	if err != nil {
 		return ServiceDetailData{}, err
 	}
+	var previous rollbackAction
+	target, err := executor.PreviousImage(ctx, s.store, svc, deploys)
+	if err != nil {
+		return ServiceDetailData{}, err
+	}
+	if target != nil {
+		previous = newRollbackAction(svc, target)
+		// Keep the suggested version accessible from the history link even
+		// when repeated attempts pushed it off the recent list.
+		if !slices.ContainsFunc(deploys, func(d *store.Deployment) bool { return d.ID == target.ID }) {
+			deploys = append(deploys, target)
+		}
+	}
 	var dviews []DeploymentView
 	for _, d := range deploys {
-		dviews = append(dviews, DeploymentView{
-			ID: d.ID, Trigger: d.Trigger, TargetDigest: d.TargetDigest,
-			Status: d.Status, StartedAt: d.StartedAt.Format(time.RFC3339),
-		})
+		view := deploymentView(d)
+		if executor.RollbackImage(svc, d, deploys[0]) != "" {
+			view.Rollback = newRollbackAction(svc, d)
+		}
+		dviews = append(dviews, view)
 	}
 	var cviews []ContainerView
 	for _, c := range cs {
@@ -1175,7 +1192,7 @@ func (s *Server) buildDetail(ctx context.Context, svc *store.Service) (ServiceDe
 		ManuallyStopped: svc.ManuallyStopped, Service: form, State: state, Running: shortDigest(running), Latest: shortDigest(latest),
 		RunningFor: runningFor(cs, time.Now()), LastDeploy: lastDeploy,
 		UpdateAvail: svc.DeploymentMode != store.DeploymentModeManualScript && running != "" && latest != "" && running != latest,
-		Containers:  cviews, Deployments: dviews,
+		Containers:  cviews, Deployments: dviews, Previous: previous, RollbackActive: svc.RollbackActive,
 	}, nil
 }
 

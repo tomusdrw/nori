@@ -11,15 +11,15 @@ func (s *Store) GetDeploymentWithLogLimit(ctx context.Context, id int64, limit i
 	if limit < 0 || limit > 1<<20 {
 		return nil, errors.New("invalid deployment log limit")
 	}
-	row := s.db.QueryRowContext(ctx, `SELECT id,service_id,trigger,target_digest,status,started_at,finished_at,
+	row := s.db.QueryRowContext(ctx, `SELECT `+deploymentColumns+`,
 		CASE WHEN ?=0 THEN '' ELSE CAST(substr(CAST(log AS BLOB), -?) AS TEXT) END
 		FROM deployment WHERE id=?`, limit, limit, id)
 	return scanDeployment(row)
 }
 
 func (s *Store) ListDeploymentSummaries(ctx context.Context, serviceID int64, limit int) ([]*Deployment, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id,service_id,trigger,target_digest,status,started_at,finished_at,''
-		FROM deployment WHERE service_id=? ORDER BY started_at DESC LIMIT ?`, serviceID, limit)
+	rows, err := s.db.QueryContext(ctx, `SELECT `+deploymentColumns+`,''
+		FROM deployment WHERE service_id=? ORDER BY started_at DESC, id DESC LIMIT ?`, serviceID, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -33,4 +33,27 @@ func (s *Store) ListDeploymentSummaries(ctx context.Context, serviceID int64, li
 		result = append(result, d)
 	}
 	return result, rows.Err()
+}
+
+// FindEarlierSuccess continues before an existing history window, without loading
+// logs or allocating the full history. The predicate must not query the store.
+func (s *Store) FindEarlierSuccess(ctx context.Context, before *Deployment, excludeDigest string, match func(*Deployment) bool) (*Deployment, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT `+deploymentColumns+`,''
+		FROM deployment WHERE service_id=? AND status='success' AND target_digest!=?
+			AND (started_at, id) < (?, ?)
+		ORDER BY started_at DESC, id DESC`, before.ServiceID, excludeDigest, before.StartedAt.Unix(), before.ID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		d, err := scanDeployment(rows)
+		if err != nil {
+			return nil, err
+		}
+		if match(d) {
+			return d, nil
+		}
+	}
+	return nil, rows.Err()
 }

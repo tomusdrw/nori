@@ -151,6 +151,8 @@ func friendlyTrigger(trigger string) string {
 	switch trigger {
 	case store.TriggerManual:
 		return "Manual"
+	case store.TriggerRollback:
+		return "Rollback"
 	case store.TriggerAuto:
 		return "Automatic"
 	case store.TriggerScheduled:

@@ -116,7 +116,9 @@ templ serviceCards(views []ServiceView, csrf string) {
 						if v.ManualScript {
 							<span class="service-tag">Manual deployment</span>
 						}
-						if v.UpdateAvailable {
+						if v.RollbackActive {
+							<span class="service-tag update-tag">rollback · auto-deploy paused</span>
+						} else if v.UpdateAvailable {
 							<span class="service-tag update-tag">update available</span>
 						}
 						if v.PublishPort > 0 {
@@ -152,6 +154,8 @@ templ serviceCards(views []ServiceView, csrf string) {
 					<input type="hidden" name="csrf_token" value={ csrf }/>
 					if v.ManualScript {
 						<button class="button button-secondary button-small" type="submit">Run script</button>
+					} else if v.RollbackActive {
+						<button class="button button-secondary button-small" type="submit">Deploy latest</button>
 					} else if v.UpdateAvailable {
 						<button class="button button-primary button-small" type="submit">Update</button>
 					} else {

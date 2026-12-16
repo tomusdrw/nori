@@ -96,7 +96,7 @@ func TestDeploymentStreamTracksQuietRunAndCompletion(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	// The worker can finish between the handler's read and its activity check.
-	progress := srv.deploymentProgress(ctx, running)
+	progress := srv.deploymentProgress(ctx, running, false)
 	if progress.Status != store.DeploySuccess || progress.Log != "finished <script>" || progress.Elapsed == "" || progress.Poll {
 		t.Errorf("progress from pre-completion read: %+v", progress)
 	}
