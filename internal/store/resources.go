@@ -180,7 +180,7 @@ func (s *Store) ListResourceDeployments(ctx context.Context, serviceID int64, fr
 	if from.Nanosecond() != 0 {
 		start++
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT id,service_id,trigger,target_digest,status,started_at,finished_at,''
+	rows, err := s.db.QueryContext(ctx, `SELECT `+deploymentColumns+`,''
 		FROM deployment WHERE service_id=? AND started_at BETWEEN ? AND ? ORDER BY started_at,id`, serviceID, start, to.Unix())
 	if err != nil {
 		return nil, err

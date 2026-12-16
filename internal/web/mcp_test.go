@@ -42,7 +42,7 @@ func TestMCPServiceLifecycleAndScopes(t *testing.T) {
 	}
 	defer st.Close()
 	dk := &docker.Fake{Containers: map[string][]docker.Container{"app": {{ID: "c1", State: "running"}}}}
-	s := &Server{store: st, docker: dk, executor: executor.New(st, nil, nil, 0)}
+	s := &Server{store: st, docker: dk, executor: executor.New(st, executor.OSRunner{}, nil, 0)}
 	handler := s.newMCPHandler()
 	var scopes atomic.Value
 	scopes.Store("nori:read nori:write nori:secrets")
@@ -60,7 +60,7 @@ func TestMCPServiceLifecycleAndScopes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(listed.Tools) != 46 {
+	if len(listed.Tools) != 47 {
 		t.Fatalf("tools=%d", len(listed.Tools))
 	}
 	if !strings.Contains(session.InitializeResult().Instructions, templateGuideHint) || !strings.Contains(session.InitializeResult().Instructions, "get_nginx_proxy_guide") {
@@ -588,6 +588,45 @@ func TestMCPServiceLifecycleAndScopes(t *testing.T) {
 	call("update_service", map[string]any{"service_id": self.ID, "deploy_script": "echo unsafe"}, true)
 	call("set_service_environment", map[string]any{"service_id": self.ID, "env_file": "A=B"}, true)
 	call("set_service_environment", map[string]any{"service_id": svc.ID, "env_file": "NEW='[REDACTED]'"}, false)
+	source := &store.Deployment{ServiceID: svc.ID, Status: store.DeploySuccess, TargetDigest: "sha256:" + strings.Repeat("a", 64)}
+	if err := st.CreateDeployment(ctx, source); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.CreateDeployment(ctx, &store.Deployment{ServiceID: svc.ID, Status: store.DeployFailed}); err != nil {
+		t.Fatal(err)
+	}
+	rollbackArgs := map[string]any{"service_id": svc.ID, "deployment_id": source.ID}
+	scopes.Store("nori:read")
+	suggestion := call("get_service", args, false).StructuredContent.(map[string]any)["rollback_target"]
+	if suggestion == nil || suggestion.(map[string]any)["TargetDigest"] != source.TargetDigest {
+		t.Fatalf("rollback suggestion: %v", suggestion)
+	}
+	history, _ := json.Marshal(call("list_deployments", args, false).StructuredContent)
+	if !bytes.Contains(history, []byte(`"can_rollback":true`)) || !bytes.Contains(history, []byte(`"can_rollback":false`)) {
+		t.Fatalf("rollback eligibility: %s", history)
+	}
+	call("rollback_service", rollbackArgs, true)
+	scopes.Store("nori:write")
+	call("list_deployments", args, true)
+	for _, id := range []int64{templateService.ID, self.ID, inventory.ID} {
+		call("rollback_service", map[string]any{"service_id": id, "deployment_id": source.ID}, true)
+	}
+	call("rollback_service", map[string]any{"service_id": svc.ID, "deployment_id": d.ID}, true)
+	result := call("rollback_service", rollbackArgs, false)
+	var started struct {
+		ID int64 `json:"deployment_id"`
+	}
+	payload, _ := json.Marshal(result.StructuredContent)
+	if err := json.Unmarshal(payload, &started); err != nil {
+		t.Fatal(err)
+	}
+	waitForRollback(t, s, started.ID, source)
+	call("rollback_service", rollbackArgs, true)
+	scopes.Store("nori:read nori:write")
+	state, _ := json.Marshal(call("get_service", args, false).StructuredContent)
+	if !bytes.Contains(state, []byte(`"rollback_active":true`)) {
+		t.Fatalf("rollback state: %s", state)
+	}
 	call("delete_service", args, false)
 	if _, err := st.GetService(ctx, svc.ID); err != store.ErrNotFound {
 		t.Fatalf("not deleted: %v", err)

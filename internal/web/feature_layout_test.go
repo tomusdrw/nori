@@ -108,6 +108,7 @@ func TestFeatureLayouts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	rollback := newRollbackAction(&store.Service{Name: "website-creator-background-worker"}, &store.Deployment{ID: 183, TargetDigest: "sha256:0123456789ab"})
 	for _, page := range []struct {
 		name, section string
 		component     templ.Component
@@ -117,11 +118,27 @@ func TestFeatureLayouts(t *testing.T) {
 			const matrix = document.querySelector('.notify-matrix-wrap');
 			checkLayout(matrix.scrollWidth <= matrix.clientWidth + 1, 'notification controls fit');
 		`},
+		{"failed-deployment", "Services", DeploymentPage(deploymentProgressView{
+			ID: 184, ServiceName: rollback.ServiceName, Status: store.DeployFailed, Elapsed: "1m12s", Rollback: rollback, Log: "Candidate failed",
+		}, "csrf"), `
+			const action = document.querySelector('.deployment-log-meta form[action$="/rollback"] button');
+			checkLayout(action && rect(action).width > 0 && rect(action).right <= document.documentElement.clientWidth, 'recovery action visible');
+		`},
 		{"service-detail", "Services", ServiceDetailPage(ServiceDetailData{
 			Service: ServiceFormData{Name: "website-creator-background-worker", WatchedImage: "ghcr.io/smallbeast/website-creator-background-worker:stable"},
 			State:   "running", UpdateAvail: true, Containers: []ContainerView{{Name: "website-creator-background-worker-1", Image: "ghcr.io/smallbeast/website-creator-background-worker:stable", State: "running"}},
-			Deployments: []DeploymentView{{ID: 184, Trigger: "scheduled", Status: "success", StartedAt: "2026-11-19 09:45 UTC"}},
+			Previous: rollback, RollbackActive: true,
+			Deployments: []DeploymentView{
+				{ID: 184, Trigger: "rollback", RollbackOf: 182, Status: "success", StartedAt: "2026-11-19T09:45:00Z"},
+				{ID: 183, Trigger: "scheduled", Rollback: rollback, TargetDigest: "sha256:0123456789ab", Status: "success", StartedAt: "2026-11-19T09:40:00Z"},
+			},
 		}, "csrf"), `
+			const actions = document.querySelectorAll('form[action$="/rollback"] button');
+			checkLayout(actions.length === 2 && [...actions].every(b => rect(b).width > 0 && rect(b).right <= document.documentElement.clientWidth), 'rollback controls visible');
+			let confirmation = '';
+			window.confirm = text => { confirmation = text; return false; };
+			const canceled = !actions[0].form.dispatchEvent(new Event('submit', { cancelable: true }));
+			checkLayout(canceled && confirmation.includes('#183') && confirmation.includes('does not restore databases'), 'confirm target and cancel rollback');
 			for (const table of document.querySelectorAll('.table-wrap')) {
 				checkLayout(table.scrollWidth <= table.clientWidth + 1, 'service table overflow');
 			}

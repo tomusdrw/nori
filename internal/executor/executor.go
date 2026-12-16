@@ -152,6 +152,10 @@ func (e *Executor) SetOnDeploySuccess(fn func(serviceName string)) {
 }
 
 func (e *Executor) Deploy(ctx context.Context, serviceID int64, trigger string) (int64, error) {
+	return e.deploy(ctx, serviceID, trigger, 0)
+}
+
+func (e *Executor) deploy(ctx context.Context, serviceID int64, trigger string, rollbackOf int64) (int64, error) {
 	mu := e.lockFor(serviceID)
 	mu.Lock()
 	defer mu.Unlock()
@@ -170,8 +174,19 @@ func (e *Executor) Deploy(ctx context.Context, serviceID int64, trigger string) 
 	if err != nil {
 		return 0, err
 	}
-	if svc.ManuallyStopped && trigger != store.TriggerManual {
-		return 0, errors.New("service was manually stopped")
+	var digest, targetImage string
+	if trigger == store.TriggerRollback {
+		digest, targetImage, err = e.rollbackTarget(ctx, svc, rollbackOf)
+		if err != nil {
+			return 0, err
+		}
+	} else if trigger != store.TriggerManual {
+		if svc.ManuallyStopped {
+			return 0, errors.New("service was manually stopped")
+		}
+		if svc.RollbackActive {
+			return 0, errors.New("automatic deployments are paused after rollback")
+		}
 	}
 	isTemplate := false
 	switch svc.DeploymentMode {
@@ -192,12 +207,12 @@ func (e *Executor) Deploy(ctx context.Context, serviceID int64, trigger string) 
 			return 0, err
 		}
 	}
-	digest := ""
-	if svc.DeploymentMode != store.DeploymentModeManualScript {
+	if trigger != store.TriggerRollback && svc.DeploymentMode != store.DeploymentModeManualScript {
 		digest, err = e.latest(ctx, svc.WatchedImage)
 		if err != nil {
 			return 0, fmt.Errorf("latest digest: %w", err)
 		}
+		targetImage = pinnedImage(svc.WatchedImage, digest)
 	}
 	var plan *deploytemplate.Plan
 	if isTemplate {
@@ -206,7 +221,7 @@ func (e *Executor) Deploy(ctx context.Context, serviceID int64, trigger string) 
 			return 0, fmt.Errorf("invalid deployment template: %w", err)
 		}
 		built, err := deploytemplate.BuildPlan(deploytemplate.Input{
-			ServiceID: svc.ID, ServiceName: svc.Name, TargetImage: pinnedImage(svc.WatchedImage, digest), Config: config,
+			ServiceID: svc.ID, ServiceName: svc.Name, TargetImage: targetImage, Config: config,
 		})
 		if err != nil {
 			return 0, fmt.Errorf("invalid deployment template: %w", err)
@@ -216,7 +231,15 @@ func (e *Executor) Deploy(ctx context.Context, serviceID int64, trigger string) 
 		}
 		plan = &built
 	}
-	env, envFile, err := e.buildEnv(ctx, svc, digest)
+	deploy := &store.Deployment{
+		ServiceID:    serviceID,
+		Trigger:      trigger,
+		TargetDigest: digest,
+		TargetImage:  targetImage,
+		RollbackOf:   rollbackOf,
+		Status:       store.DeployRunning,
+	}
+	env, envFile, err := e.buildEnv(ctx, svc, deploy)
 	if err != nil {
 		return 0, fmt.Errorf("invalid environment file: %w", err)
 	}
@@ -226,12 +249,6 @@ func (e *Executor) Deploy(ctx context.Context, serviceID int64, trigger string) 
 		return 0, fmt.Errorf("service %q in failure cooldown for digest %s", svc.Name, digest)
 	}
 
-	deploy := &store.Deployment{
-		ServiceID:    serviceID,
-		Trigger:      trigger,
-		TargetDigest: digest,
-		Status:       store.DeployRunning,
-	}
 	if err := e.store.CreateDeployment(ctx, deploy); err != nil {
 		removeEnvFile(envFile)
 		return 0, err
@@ -883,7 +900,7 @@ func shortDigest(digest string) string {
 // buildEnv assembles the script environment and materializes the service's
 // resolved env vars as a docker --env-file (referenced by $ENV_FILE). The
 // caller owns the returned path and must remove it once the deploy finishes.
-func (e *Executor) buildEnv(ctx context.Context, svc *store.Service, digest string) ([]string, string, error) {
+func (e *Executor) buildEnv(ctx context.Context, svc *store.Service, deploy *store.Deployment) ([]string, string, error) {
 	content, err := e.store.GetEnvFile(ctx, svc.ID)
 	if err != nil {
 		return nil, "", err
@@ -894,11 +911,15 @@ func (e *Executor) buildEnv(ctx context.Context, svc *store.Service, digest stri
 	}
 	env := []string{fmt.Sprintf("SERVICE=%s", svc.Name)}
 	if svc.DeploymentMode != store.DeploymentModeManualScript {
-		env = append(env,
-			fmt.Sprintf("IMAGE=%s", svc.WatchedImage),
-			fmt.Sprintf("TARGET_DIGEST=%s", digest),
-			fmt.Sprintf("TARGET_IMAGE=%s", pinnedImage(svc.WatchedImage, digest)),
-		)
+		image := svc.WatchedImage
+		if deploy.Trigger == store.TriggerRollback {
+			// Scripts that pull IMAGE must also get the historical digest.
+			image = deploy.TargetImage
+			if err := validateRollbackEnvironment(svc, fileEnv); err != nil {
+				return nil, "", err
+			}
+		}
+		env = append(env, "IMAGE="+image, "TARGET_DIGEST="+deploy.TargetDigest, "TARGET_IMAGE="+deploy.TargetImage)
 	}
 	if svc.IsSelf {
 		if socket := os.Getenv("NORI_DOCKER_SOCKET"); socket != "" {

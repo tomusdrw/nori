@@ -29,6 +29,7 @@ type Service struct {
 	Policy               Policy
 	CronExpr             string
 	DeployScript         string
+	RollbackActive       bool `json:"rollback_active"`
 	ManuallyStopped      bool `json:"manually_stopped"`
 	IsSelf               bool
 	HealthURL            string
@@ -65,6 +66,8 @@ type Deployment struct {
 	ServiceID    int64
 	Trigger      string
 	TargetDigest string
+	TargetImage  string `json:"target_image,omitempty"`
+	RollbackOf   int64  `json:"rollback_of,omitempty"`
 	Status       string
 	StartedAt    time.Time
 	FinishedAt   *time.Time

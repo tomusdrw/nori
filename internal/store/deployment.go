@@ -17,12 +17,15 @@ const (
 const (
 	TriggerAuto      = "auto"
 	TriggerManual    = "manual"
+	TriggerRollback  = "rollback"
 	TriggerScheduled = "scheduled"
 	// TriggerMonitor marks container-monitor down/recovery events. It is not
 	// a deployment trigger; it just gives those alerts a distinct label in
 	// the message body.
 	TriggerMonitor = "monitor"
 )
+
+const deploymentColumns = `id, service_id, trigger, target_digest, target_image, rollback_of, status, started_at, finished_at`
 
 func (s *Store) CreateDeployment(ctx context.Context, d *Deployment) error {
 	now := time.Now().UTC()
@@ -34,15 +37,15 @@ func (s *Store) CreateDeployment(ctx context.Context, d *Deployment) error {
 	defer tx.Rollback()
 	// Accepting a manual deployment resumes monitoring even if its script later fails.
 	// Persist that intent together with the deployment record.
-	if d.Trigger == TriggerManual {
+	if d.Trigger == TriggerManual || d.Trigger == TriggerRollback {
 		if _, err := tx.ExecContext(ctx, `UPDATE service SET manually_stopped=0 WHERE id=? AND manually_stopped=1`, d.ServiceID); err != nil {
 			return err
 		}
 	}
 	res, err := tx.ExecContext(ctx,
-		`INSERT INTO deployment (service_id, trigger, target_digest, status, started_at, finished_at, log)
-		 VALUES (?,?,?,?,?,?,?)`,
-		d.ServiceID, d.Trigger, d.TargetDigest, d.Status, d.StartedAt.Unix(), nil, d.Log)
+		`INSERT INTO deployment (service_id, trigger, target_digest, target_image, rollback_of, status, started_at, finished_at, log)
+		 VALUES (?,?,?,?,?,?,?,?,?)`,
+		d.ServiceID, d.Trigger, d.TargetDigest, d.TargetImage, d.RollbackOf, d.Status, d.StartedAt.Unix(), nil, d.Log)
 	if err != nil {
 		return err
 	}
@@ -67,15 +70,15 @@ func (s *Store) UpdateDeployment(ctx context.Context, d *Deployment) error {
 
 func (s *Store) GetDeployment(ctx context.Context, id int64) (*Deployment, error) {
 	row := s.db.QueryRowContext(ctx,
-		`SELECT id, service_id, trigger, target_digest, status, started_at, finished_at, log
+		`SELECT `+deploymentColumns+`, log
 		 FROM deployment WHERE id=?`, id)
 	return scanDeployment(row)
 }
 
 func (s *Store) ListDeployments(ctx context.Context, serviceID int64, limit int) ([]*Deployment, error) {
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT id, service_id, trigger, target_digest, status, started_at, finished_at, log
-		 FROM deployment WHERE service_id=? ORDER BY started_at DESC LIMIT ?`, serviceID, limit)
+		`SELECT `+deploymentColumns+`, log
+		 FROM deployment WHERE service_id=? ORDER BY started_at DESC, id DESC LIMIT ?`, serviceID, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -103,7 +106,7 @@ func (s *Store) ReconcileSelfDeployments(ctx context.Context, runningDigest stri
 		return err
 	}
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT id, service_id, trigger, target_digest, status, started_at, finished_at, log
+		`SELECT `+deploymentColumns+`, log
 		 FROM deployment WHERE service_id=? AND status=?`, self.ID, DeployRunning)
 	if err != nil {
 		return err
@@ -139,7 +142,7 @@ func scanDeployment(sc rowScanner) (*Deployment, error) {
 	var d Deployment
 	var finished sql.NullInt64
 	var started int64
-	err := sc.Scan(&d.ID, &d.ServiceID, &d.Trigger, &d.TargetDigest, &d.Status,
+	err := sc.Scan(&d.ID, &d.ServiceID, &d.Trigger, &d.TargetDigest, &d.TargetImage, &d.RollbackOf, &d.Status,
 		&started, &finished, &d.Log)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound

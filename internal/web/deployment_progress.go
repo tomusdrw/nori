@@ -4,19 +4,24 @@ import (
 	"context"
 	"time"
 
+	"nori/internal/executor"
 	"nori/internal/store"
 )
 
 type deploymentProgressView struct {
-	ID          int64
-	Status      string
-	Log         string
-	Elapsed     string
-	Explanation string
-	Poll        bool
+	ID           int64
+	ServiceName  string
+	RollbackOf   int64
+	Rollback     rollbackAction
+	TargetDigest string
+	Status       string
+	Log          string
+	Elapsed      string
+	Explanation  string
+	Poll         bool
 }
 
-func (s *Server) deploymentProgress(ctx context.Context, d *store.Deployment) deploymentProgressView {
+func (s *Server) deploymentProgress(ctx context.Context, d *store.Deployment, fullPage bool) deploymentProgressView {
 	active := d.Status == store.DeployRunning && s.executor != nil && s.executor.DeploymentActive(d.ID)
 	if d.Status == store.DeployRunning && !active {
 		// Completion can be persisted between the initial read and the activity check.
@@ -24,7 +29,7 @@ func (s *Server) deploymentProgress(ctx context.Context, d *store.Deployment) de
 			d = latest
 		}
 	}
-	view := deploymentProgressView{ID: d.ID, Status: d.Status, Log: d.Log}
+	view := deploymentProgressView{ID: d.ID, Status: d.Status, Log: d.Log, RollbackOf: d.RollbackOf, TargetDigest: d.TargetDigest}
 	var end time.Time
 	switch {
 	case d.Status == store.DeployPending:
@@ -47,5 +52,27 @@ func (s *Server) deploymentProgress(ctx context.Context, d *store.Deployment) de
 	if !end.IsZero() {
 		view.Elapsed = max(0, end.Sub(d.StartedAt)).Truncate(time.Second).String()
 	}
+	// A live log refresh only needs the service when it can offer recovery.
+	if fullPage || d.Status == store.DeployFailed {
+		if svc, err := s.store.GetService(ctx, d.ServiceID); err == nil {
+			view.ServiceName = svc.Name
+			if d.Status == store.DeployFailed {
+				view.Rollback = s.failedDeploymentRollback(ctx, svc, d.ID)
+			}
+		}
+	}
 	return view
+}
+
+// Never offer recovery from an obsolete failure over a more recent run.
+func (s *Server) failedDeploymentRollback(ctx context.Context, svc *store.Service, failedID int64) rollbackAction {
+	recent, err := s.store.ListDeploymentSummaries(ctx, svc.ID, 1)
+	if err != nil || len(recent) == 0 || recent[0].ID != failedID {
+		return rollbackAction{}
+	}
+	target, err := executor.PreviousImage(ctx, s.store, svc, recent)
+	if err != nil || target == nil {
+		return rollbackAction{}
+	}
+	return newRollbackAction(svc, target)
 }

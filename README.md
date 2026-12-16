@@ -392,7 +392,8 @@ Use **Stop** in Nori or `stop_service` through MCP to mark downtime as intention
 Nori remembers this across restarts, skips the service when checking an update,
 and suspends outage alerts and automatic deployments, including scheduled ones.
 **Start** or an accepted manual deployment resumes monitoring and the configured
-deployment policy. For a service stopped before upgrading to this feature,
+deployment policy unless a [rollback](#roll-back-a-deployment) is active.
+For a service stopped before upgrading to this feature,
 use **Stop** once to record that intention.
 
 Both script modes receive `$SERVICE`, `$ENV_FILE`, and the service's environment
@@ -424,6 +425,38 @@ docker run -d --name "$SERVICE" \
   --env-file "$ENV_FILE" \
   "$TARGET_IMAGE"
 ```
+
+## Roll back a deployment
+
+1. Choose **Roll back to #…** on the latest failed deployment or on the
+   service overview. To pick another version, use **Roll back** in
+   **Deployment history**.
+2. Confirm the deployment number and image digest. Follow the new deployment
+   to see its status and logs.
+
+After a failure, Nori suggests the most recent successful deployment with
+a usable image, even if the failed run tried the same version. After a
+success, Nori skips repeats of the deployed image. If no eligible version
+exists, the button stays hidden.
+
+Nori uses the selected image digest with the **current** deployment template
+or script and environment. It does not undo database migrations, restore
+volumes, or change the watched tag. Check that the old version can use the
+current data. The registry must still provide the image. For deployments
+recorded before Nori stored full image references, Nori uses the saved digest
+in the current repository. Newer records from a different repository are
+ineligible.
+
+On rollback, both `$IMAGE` and `$TARGET_IMAGE` point to the pinned image.
+Custom scripts must use the supplied image or digest. Hardcoded tags bypass
+rollback. Keep `IMAGE`, `TARGET_IMAGE`, and `TARGET_DIGEST` out of the service
+dotenv for custom scripts. Manual scripts have no tracked image. The Nori
+self-service has its own launcher rollback.
+
+Accepting a rollback resumes monitoring. A successful rollback pauses
+automatic and scheduled deployments, including across Nori restarts.
+Choose **Deploy latest** when ready. The original policy resumes after
+that deployment succeeds.
 
 ## Dashboard groups
 
@@ -708,7 +741,7 @@ authorization, code exchange, and refresh.
 | Scope | Access |
 |-------|--------|
 | `nori:read` | Service configuration, resource measurements, backup policies and history, deployment history, configuration revision metadata, explicitly requested logs |
-| `nori:write` | Create/update/delete services, configure resource alerts, configure and run backups, retry backup uploads, replace environment configuration, start/stop containers, deploy |
+| `nori:write` | Create/update/delete services, configure resource alerts, configure and run backups, retry backup uploads, replace environment configuration, start/stop containers, deploy, roll back images |
 | `nori:secrets` | Set a value for an existing environment variable or apply an environment revision. Also requires `nori:write`. Values are never returned. |
 | `nori:backup_admin` | Read S3 settings and the private backup recovery key with `nori:read`. Configure S3 storage with `nori:write`. |
 
@@ -736,7 +769,7 @@ the Docker host. These tools do not sandbox a client granted write access.
 
 Service tools include `list_services`, `get_service`, `create_service`,
 `update_service`, `delete_service`, `start_service`, `stop_service`,
-`deploy_service`, `list_deployments`, `get_deployment`, `get_container_logs`,
+`deploy_service`, `rollback_service`, `list_deployments`, `get_deployment`, `get_container_logs`,
 `get_service_environment`, `set_service_environment`, `set_service_secret`,
 `get_deployment_template_guide`, `get_nginx_proxy_guide`, `preview_service_template`, `convert_service_to_custom`, `get_service_backup_policy`,
 `update_service_backup_policy`, `create_service_backup`, `list_service_backups`,

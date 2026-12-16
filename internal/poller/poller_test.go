@@ -86,3 +86,40 @@ func TestImmediateDeploymentRetriesAfterBackup(t *testing.T) {
 	}
 	t.Fatal("previously blocked deployment was lost")
 }
+
+func TestRollbackPauseSurvivesRestartAndClearsPendingUpdate(t *testing.T) {
+	ctx := context.Background()
+	path, key := filepath.Join(t.TempDir(), "nori.db"), make([]byte, 32)
+	st, err := store.Open(path, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc := &store.Service{Name: "app", WatchedImage: "app:latest", Policy: store.PolicyImmediate}
+	if err := st.CreateService(ctx, svc); err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range []*store.Deployment{
+		{ServiceID: svc.ID, Trigger: store.TriggerRollback, Status: store.DeploySuccess},
+		{ServiceID: svc.ID, Trigger: store.TriggerManual, Status: store.DeployFailed},
+	} {
+		if err := st.CreateDeployment(ctx, d); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := st.Close(); err != nil {
+		t.Fatal(err)
+	}
+	st, err = store.Open(path, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	// No executor should be needed while the rollback is active.
+	p := New(st, func(context.Context, string) (string, error) { return "new", nil }, nil, time.Minute)
+	p.pending[svc.ID] = "queued"
+	p.cache[svc.Name] = "old"
+	p.Tick(ctx)
+	if p.pending[svc.ID] != "" || p.CachedDigest(svc.Name) != "new" {
+		t.Fatal("rollback should discard pending deploys but keep tracking the latest image")
+	}
+}

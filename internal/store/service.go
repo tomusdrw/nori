@@ -22,7 +22,10 @@ const (
   update --target-digest "$TARGET_DIGEST"`
 )
 
+// The latest successful deployment determines the rollback pause. Failed or
+// interrupted attempts must not silently resume automatic deployment.
 const serviceColumns = `id,name,description,icon_url,watched_image,policy,cron_expr,deploy_script,health_url,is_self,deployment_mode,template_config,config_version,publish_enabled,publish_container_port,publish_port,publish_require_auth,created_at,updated_at,manually_stopped,
+	COALESCE((SELECT trigger='rollback' FROM deployment WHERE service_id=service.id AND status='success' ORDER BY id DESC LIMIT 1),0),
 	COALESCE((SELECT g.name FROM service_group_member m JOIN service_group g ON g.id = m.group_id WHERE m.service_id = service.id), '` + DefaultServiceGroup + `')`
 
 func (s *Store) CreateService(ctx context.Context, svc *Service) error {
@@ -213,7 +216,7 @@ func scanService(sc rowScanner) (*Service, error) {
 	var publishRequireAuth int
 	err := sc.Scan(&svc.ID, &svc.Name, &svc.Description, &svc.IconURL, &svc.WatchedImage, &policy,
 		&svc.CronExpr, &svc.DeployScript, &healthURL, &isSelf, &deploymentMode, &templateConfig, &configVersion,
-		&publishEnabled, &publishContainerPort, &publishPort, &publishRequireAuth, &created, &updated, &svc.ManuallyStopped, &svc.Group)
+		&publishEnabled, &publishContainerPort, &publishPort, &publishRequireAuth, &created, &updated, &svc.ManuallyStopped, &svc.RollbackActive, &svc.Group)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}

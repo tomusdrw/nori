@@ -80,6 +80,10 @@ type mcpHistory struct {
 	ServiceID int64 `json:"service_id"`
 	Limit     int   `json:"limit,omitempty" jsonschema:"Maximum deployments, defaults to 20, at most 100"`
 }
+type mcpRollback struct {
+	ServiceID    int64 `json:"service_id"`
+	DeploymentID int64 `json:"deployment_id" jsonschema:"ID from get_service.rollback_target or a list_deployments entry with can_rollback=true"`
+}
 type mcpDeployment struct {
 	DeploymentID int64 `json:"deployment_id"`
 	IncludeLogs  bool  `json:"include_logs,omitempty" jsonschema:"Include logs with known dotenv values redacted"`
@@ -135,6 +139,8 @@ func addNoriTool[I any](s *Server, server *mcp.Server, name, description, scope 
 			var serviceID int64
 			switch v := any(in).(type) {
 			case mcpID:
+				serviceID = v.ServiceID
+			case mcpRollback:
 				serviceID = v.ServiceID
 			case mcpUpdate:
 				serviceID = v.ServiceID
@@ -214,8 +220,8 @@ func (s *Server) newMCPHandler() http.Handler {
 		}
 		return s.publisher.PoolSnapshot(ctx)
 	})
-	addNoriTool(s, server, "list_services", "List service configurations, manually_stopped state, dashboard group names, icon URLs, and publish settings without environment values.", mcpauth.ScopeRead, func(ctx context.Context, _ struct{}) (any, error) { return s.store.ListServices(ctx) })
-	addNoriTool(s, server, "get_service", "Get a service configuration, including manually_stopped, its dashboard icon URL, publish settings and live publish_status, and its containers; environment values are redacted except when they are substrings of container IDs, names or digests.", mcpauth.ScopeRead, func(ctx context.Context, in mcpID) (any, error) {
+	addNoriTool(s, server, "list_services", "List service configurations, rollback_active and manually_stopped state, dashboard group names, icon URLs, and publish settings without environment values.", mcpauth.ScopeRead, func(ctx context.Context, _ struct{}) (any, error) { return s.store.ListServices(ctx) })
+	addNoriTool(s, server, "get_service", "Get a service configuration, including rollback_active, the suggested rollback_target from full history, manually_stopped, its dashboard icon URL, publish settings and live publish_status, and its containers; environment values are redacted except when they are substrings of container IDs, names or digests.", mcpauth.ScopeRead, func(ctx context.Context, in mcpID) (any, error) {
 		svc, err := s.mcpService(ctx, in.ServiceID, false)
 		if err != nil {
 			return nil, err
@@ -224,7 +230,15 @@ func (s *Server) newMCPHandler() http.Handler {
 		if err != nil {
 			return nil, err
 		}
-		return map[string]any{"service": svc, "containers": containers, "publish_status": s.publishStatus(svc)}, nil
+		recent, err := s.store.ListDeploymentSummaries(ctx, svc.ID, 1)
+		if err != nil {
+			return nil, err
+		}
+		target, err := executor.PreviousImage(ctx, s.store, svc, recent)
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{"service": svc, "containers": containers, "publish_status": s.publishStatus(svc), "rollback_target": target}, nil
 	})
 	addNoriTool(s, server, "create_service", "Create a Custom-script, manual_script, or structured template service. manual_script runs only when explicitly requested and does not require a watched image. Template configuration never includes environment values. Optionally opt into Nori's HTTP publish port pool via publish_enabled and publish_container_port (see get_publish_pool). Review backups with get_service_backup_policy after creating a service with persistent data. "+templateGuideHint+" "+nginxProxyGuideHint, mcpauth.ScopeWrite, func(ctx context.Context, in mcpCreate) (any, error) {
 		if in.Policy == "" {
@@ -374,9 +388,9 @@ func (s *Server) newMCPHandler() http.Handler {
 	for _, action := range []string{"delete", "start", "stop", "deploy"} {
 		addNoriTool(s, server, action+"_service", map[string]string{
 			"delete": "Delete service configuration and deployment history; does not remove containers.",
-			"start":  "Start existing service containers and resume monitoring and automatic deployments.",
+			"start":  "Start existing service containers and resume monitoring. Automatic deployments resume unless rollback_active is set.",
 			"stop":   "Stop service containers and persist manually_stopped to suspend outage alerts, update startup checks, and automatic deployments until start_service or deploy_service.",
-			"deploy": "Run the configured template or deployment script asynchronously. Accepting the deployment resumes a manually stopped service and returns the deployment ID. Blue-green templates switch traffic after the candidate passes readiness checks.",
+			"deploy": "Deploy the latest watched image or run a manual script asynchronously. Success clears rollback_active and resumes the configured policy. Use rollback_service for a previous image. Accepting the deployment resumes a manually stopped service and returns the deployment ID. Blue-green templates switch traffic after the candidate passes readiness checks.",
 		}[action], mcpauth.ScopeWrite, func(ctx context.Context, in mcpID) (any, error) {
 			svc, err := s.mcpService(ctx, in.ServiceID, true)
 			if err != nil {
@@ -403,8 +417,20 @@ func (s *Server) newMCPHandler() http.Handler {
 			return map[string]any{"service_id": svc.ID, "success": true}, nil
 		})
 	}
-	addNoriTool(s, server, "list_deployments", "Recent deployment metadata without logs.", mcpauth.ScopeRead, func(ctx context.Context, in mcpHistory) (any, error) {
-		if _, err := s.mcpService(ctx, in.ServiceID, false); err != nil {
+	addNoriTool(s, server, "rollback_service", "Deploy a previous successful image from get_service.rollback_target or list_deployments (can_rollback=true). Uses the current environment and template or script. Scripts must honor the supplied image. No data restore. Acceptance resumes monitoring. Success pauses automatic and scheduled deploys until deploy_service succeeds. Returns a new deployment_id for get_deployment.", mcpauth.ScopeWrite, func(ctx context.Context, in mcpRollback) (any, error) {
+		svc, err := s.mcpService(ctx, in.ServiceID, true)
+		if err != nil {
+			return nil, err
+		}
+		id, err := s.executor.Rollback(ctx, svc.ID, in.DeploymentID)
+		if err != nil {
+			return nil, rollbackError(err)
+		}
+		return map[string]any{"deployment_id": id}, nil
+	})
+	addNoriTool(s, server, "list_deployments", "Recent deployments, newest first, without logs. Use the ID of a previous image marked can_rollback with rollback_service. rollback_of identifies the original deployment.", mcpauth.ScopeRead, func(ctx context.Context, in mcpHistory) (any, error) {
+		svc, err := s.mcpService(ctx, in.ServiceID, false)
+		if err != nil {
 			return nil, err
 		}
 		if in.Limit == 0 {
@@ -413,7 +439,19 @@ func (s *Server) newMCPHandler() http.Handler {
 		if in.Limit < 1 || in.Limit > 100 {
 			return nil, errors.New("limit must be 1..100")
 		}
-		return s.store.ListDeploymentSummaries(ctx, in.ServiceID, in.Limit)
+		rows, err := s.store.ListDeploymentSummaries(ctx, in.ServiceID, in.Limit)
+		if err != nil {
+			return nil, err
+		}
+		type summary struct {
+			*store.Deployment
+			CanRollback bool `json:"can_rollback"`
+		}
+		result := make([]summary, 0, len(rows))
+		for _, d := range rows {
+			result = append(result, summary{d, executor.RollbackImage(svc, d, rows[0]) != ""})
+		}
+		return result, nil
 	})
 	addNoriTool(s, server, "get_deployment", "Deployment details; optional logs redact known dotenv values and are limited to 256 KiB.", mcpauth.ScopeRead, func(ctx context.Context, in mcpDeployment) (any, error) {
 		if in.DeploymentID <= 0 {

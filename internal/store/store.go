@@ -85,11 +85,15 @@ CREATE TABLE IF NOT EXISTS deployment (
 	service_id INTEGER NOT NULL REFERENCES service(id) ON DELETE CASCADE,
 	trigger TEXT NOT NULL,
 	target_digest TEXT NOT NULL DEFAULT '',
+	target_image TEXT NOT NULL DEFAULT '',
+	rollback_of INTEGER NOT NULL DEFAULT 0,
 	status TEXT NOT NULL,
 	started_at INTEGER NOT NULL,
 	finished_at INTEGER,
 	log TEXT NOT NULL DEFAULT ''
 );
+CREATE INDEX IF NOT EXISTS deployment_recent ON deployment(service_id, started_at DESC, id DESC);
+CREATE INDEX IF NOT EXISTS deployment_success ON deployment(service_id, id DESC) WHERE status='success';
 CREATE TABLE IF NOT EXISTS setting (
 	key TEXT PRIMARY KEY,
 	value TEXT NOT NULL
@@ -128,6 +132,21 @@ func Open(path string, key []byte) (*Store, error) {
 func (s *Store) Close() error { return s.db.Close() }
 
 func migrate(db *sql.DB) error {
+	for column, definition := range map[string]string{
+		"target_image": "TEXT NOT NULL DEFAULT ''",
+		"rollback_of":  "INTEGER NOT NULL DEFAULT 0",
+	} {
+		var exists bool
+		if err := db.QueryRow(`SELECT EXISTS(SELECT 1 FROM pragma_table_info('deployment') WHERE name=?)`, column).Scan(&exists); err != nil {
+			return err
+		}
+		if !exists {
+			if _, err := db.Exec("ALTER TABLE deployment ADD COLUMN " + column + " " + definition); err != nil {
+				return err
+			}
+		}
+	}
+
 	rows, err := db.Query(`PRAGMA table_info(service)`)
 	if err != nil {
 		return err
