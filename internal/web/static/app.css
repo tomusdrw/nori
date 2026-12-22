@@ -252,7 +252,7 @@ th a {
   .dashboard-group-handle { min-width: 44px; min-height: 44px; }
 }
 .dashboard-group-count, .dashboard-group-empty { color: var(--text-muted); font-size: 0.8rem; }
-.dashboard-group-empty { margin: 0; padding: 16px 22px; border-top: 1px solid var(--border); }
+.dashboard-group-empty { margin: 0; padding: 12px 2px; }
 
 .panel,
 .stat-card {
@@ -334,7 +334,6 @@ th a {
 @media (max-width: 540px) {
   .dashboard-heading.page-heading { flex-direction: row; align-items: center; gap: 8px; }
   .dashboard-summary dt { font-size: .74rem; }
-  .dashboard-group-header { padding-inline: 12px; }
 }
 
 .badge { display: inline-flex; align-items: center; gap: 7px; width: fit-content; border: 1px solid var(--border); border-radius: 999px; font-size: 0.7rem; font-weight: 600; line-height: 1; white-space: nowrap; }
@@ -607,11 +606,9 @@ kbd { display: inline-grid; min-width: 19px; height: 19px; margin-left: 3px; pla
 
   .editor-footer { align-items: flex-start; flex-direction: column; }
   .danger-zone { align-items: flex-start; flex-direction: column; }
-	.terminal-heading { flex-direction: column; }
 	.terminal-session-meta { width: 100%; justify-content: space-between; }
 	.terminal-connection { justify-content: flex-start; }
 	.terminal-host { height: 65vh; min-height: 360px; padding-left: 10px; }
-	.terminal-warning div > span { line-height: 1.5; }
 }
 
 @media (max-width: 520px) {
@@ -717,7 +714,8 @@ input::file-selector-button { height: 26px; margin-right: 10px; padding-inline: 
 .backup-screen > .page-heading, .backup-screen .history-panel { margin-bottom: 0; }
 .backup-commands > summary { cursor: pointer; }
 .backup-commands > .form-grid { margin-top: 12px; }
-.backup-tools, .backup-settings { display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); gap: 20px; align-items: start; }
+.backup-tools { display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); gap: 16px; align-items: start; }
+.backup-settings { display: grid; grid-template-columns: 1fr; gap: 16px; align-items: start; }
 .backup-tools:has(> :only-child) { grid-template-columns: 1fr; }
 .backup-side { display: grid; gap: 20px; }
 .check-options { display: grid; gap: 10px; }

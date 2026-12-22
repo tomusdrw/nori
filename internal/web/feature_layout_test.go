@@ -230,7 +230,7 @@ func TestFeatureLayouts(t *testing.T) {
 			const heading = panel.querySelector('h2');
 			checkLayout(rect(heading).left - rect(panel).left >= 16, 'heading inset');
 			const disk = document.querySelector('#disk-space'), s3 = document.querySelector('#s3-storage');
-			checkLayout(rect(s3).top - rect(disk).bottom >= 12 || rect(s3).left - rect(disk).right >= 12, 'panel gap');
+			checkLayout(rect(s3).top - rect(disk).bottom >= 12, 'vertical panel gap');
 			checkLayout(s3.tagName === 'DETAILS' && !s3.open, 's3 collapsed by default');
 			s3.open = true;
 			const check = document.querySelector('[name=read_only]');

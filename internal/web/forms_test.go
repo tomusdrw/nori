@@ -7,10 +7,12 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
 	"nori/internal/auth"
+	"nori/internal/deploytemplate"
 	"nori/internal/notify"
 	"nori/internal/store"
 )
@@ -447,5 +449,83 @@ func TestServiceFormSelfRendersHealthProbeWithoutPublishOrDanger(t *testing.T) {
 		if strings.Contains(body, unwanted) {
 			t.Errorf("self service form should not contain %q", unwanted)
 		}
+	}
+}
+
+func TestTemplateFormCoversAllDeployTemplateConfigFields(t *testing.T) {
+	original := deploytemplate.Config{
+		Version:        1,
+		InternalPort:   8080,
+		RestartPolicy:  deploytemplate.RestartOnFailure,
+		ServingNetwork: "edge",
+		Proxy: &deploytemplate.ProxyConfig{
+			Network:       "edge",
+			Domain:        "app.example.com",
+			Port:          8080,
+			BlueGreen:     true,
+			ACMECompanion: true,
+		},
+		Volumes: []deploytemplate.VolumeMount{
+			{Name: "data", Target: "/var/lib/app"},
+			{Name: "uploads", Target: "/srv/uploads"},
+		},
+		Health: deploytemplate.HealthCheck{
+			Command:        "curl -f http://localhost:8080/health",
+			TimeoutSeconds: 45,
+		},
+		Postgres: &deploytemplate.PostgresConfig{
+			Image:               "postgres:17.2",
+			Database:            "billing",
+			User:                "billing_user",
+			PasswordEnv:         "PG_PASS",
+			ConnectionURLEnv:    "PG_URL",
+			ReadyTimeoutSeconds: 40,
+		},
+	}
+	raw, err := json.Marshal(original)
+	if err != nil {
+		t.Fatal(err)
+	}
+	parsed := parseTemplateFormData(string(raw))
+	if parsed.ParseError {
+		t.Fatalf("unexpected ParseError for valid config")
+	}
+	if !parsed.HasCustomPostgresDefaults() {
+		t.Fatalf("expected HasCustomPostgresDefaults=true for custom postgres config")
+	}
+	if got := parsed.PostgresDefaultsSummary(); got != "postgres:17.2 · PG_URL" {
+		t.Fatalf("PostgresDefaultsSummary = %q", got)
+	}
+	rebuiltJSON, err := buildTemplateConfigFromForm(string(store.DeploymentModePostgres), parsed)
+	if err != nil {
+		t.Fatalf("buildTemplateConfigFromForm: %v", err)
+	}
+	var rebuilt deploytemplate.Config
+	if err := json.Unmarshal([]byte(rebuiltJSON), &rebuilt); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(original, rebuilt) {
+		t.Fatalf("structured template round-trip drifted:\nwant: %+v\ngot:  %+v", original, rebuilt)
+	}
+}
+
+func TestServiceFormTemplateHealthURLErrorDoesNotOpenNetworkingDisclosure(t *testing.T) {
+	form := ServiceFormData{
+		Name:               "api",
+		Policy:             "manual",
+		DeploymentMode:     string(store.DeploymentModePostgres),
+		TemplateConfigMode: "structured",
+		TemplateForm:       defaultTemplateFormData(),
+	}
+	rr := httptest.NewRecorder()
+	if err := ServiceFormPage(form, "csrf", true, "/services/api", `invalid health URL "bad"`).Render(context.Background(), rr); err != nil {
+		t.Fatal(err)
+	}
+	body := rr.Body.String()
+	if strings.Contains(body, `<details class="panel disclosure-panel" open><summary class="disclosure-summary"><span class="disclosure-title">Networking &amp; health</span>`) {
+		t.Fatalf("template health URL error should not open Tier 2 Networking & health disclosure")
+	}
+	if !strings.Contains(body, "PostgreSQL defaults") {
+		t.Fatalf("expected PostgreSQL defaults disclosure in postgres template mode")
 	}
 }

@@ -175,14 +175,6 @@ templ serviceFormContent(form ServiceFormData, csrf string, isEdit bool, action 
 						</div>
 						<div class="form-grid">
 							<div class="field">
-								<label for="tpl-pg-image">Postgres image</label>
-								<input id="tpl-pg-image" name="tpl_pg_image" value={ form.TemplateForm.PostgresImage } placeholder="postgres:16.4" data-tpl-field/>
-							</div>
-							<div class="field">
-								<label for="tpl-pg-ready-timeout">Ready timeout (s)</label>
-								<input id="tpl-pg-ready-timeout" name="tpl_pg_ready_timeout" type="number" min="5" max="300" value={ form.TemplateForm.PostgresReadyTimeout } placeholder="30" data-tpl-field/>
-							</div>
-							<div class="field">
 								<label for="tpl-pg-database">Database name</label>
 								<input id="tpl-pg-database" name="tpl_pg_database" value={ form.TemplateForm.PostgresDatabase } placeholder="app" data-tpl-field/>
 							</div>
@@ -190,15 +182,31 @@ templ serviceFormContent(form ServiceFormData, csrf string, isEdit bool, action 
 								<label for="tpl-pg-user">Database user</label>
 								<input id="tpl-pg-user" name="tpl_pg_user" value={ form.TemplateForm.PostgresUser } placeholder="app" data-tpl-field/>
 							</div>
-							<div class="field">
-								<label for="tpl-pg-password-env">Password env key</label>
-								<input id="tpl-pg-password-env" name="tpl_pg_password_env" value={ form.TemplateForm.PostgresPasswordEnv } placeholder="POSTGRES_PASSWORD" data-tpl-field/>
-							</div>
-							<div class="field">
-								<label for="tpl-pg-connection-url-env">Connection URL env key</label>
-								<input id="tpl-pg-connection-url-env" name="tpl_pg_connection_url_env" value={ form.TemplateForm.PostgresConnectionURLEnv } placeholder="DATABASE_URL" data-tpl-field/>
-							</div>
 						</div>
+						<details class="disclosure-sub" open?={ form.TemplateForm.HasCustomPostgresDefaults() || strings.Contains(errMsg, "postgres") || strings.Contains(errMsg, "password_env") || strings.Contains(errMsg, "connection_url_env") || strings.Contains(errMsg, "ready_timeout") }>
+							<summary>
+								<span>PostgreSQL defaults</span>
+								<span class="disclosure-status">{ form.TemplateForm.PostgresDefaultsSummary() }</span>
+							</summary>
+							<div class="form-grid">
+								<div class="field">
+									<label for="tpl-pg-image">Postgres image</label>
+									<input id="tpl-pg-image" name="tpl_pg_image" value={ form.TemplateForm.PostgresImage } placeholder="postgres:16.4" data-tpl-field/>
+								</div>
+								<div class="field">
+									<label for="tpl-pg-ready-timeout">Ready timeout (s)</label>
+									<input id="tpl-pg-ready-timeout" name="tpl_pg_ready_timeout" type="number" min="5" max="300" value={ form.TemplateForm.PostgresReadyTimeout } placeholder="30" data-tpl-field/>
+								</div>
+								<div class="field">
+									<label for="tpl-pg-password-env">Password env key</label>
+									<input id="tpl-pg-password-env" name="tpl_pg_password_env" value={ form.TemplateForm.PostgresPasswordEnv } placeholder="POSTGRES_PASSWORD" data-tpl-field/>
+								</div>
+								<div class="field">
+									<label for="tpl-pg-connection-url-env">Connection URL env key</label>
+									<input id="tpl-pg-connection-url-env" name="tpl_pg_connection_url_env" value={ form.TemplateForm.PostgresConnectionURLEnv } placeholder="DATABASE_URL" data-tpl-field/>
+								</div>
+							</div>
+						</details>
 					</div>
 
 					<details class="disclosure-sub" open?={ form.TemplateForm.HasNetworkOrVolumes() || strings.Contains(errMsg, "volume") || strings.Contains(errMsg, "network") }>
@@ -340,7 +348,7 @@ templ serviceFormContent(form ServiceFormData, csrf string, isEdit bool, action 
 		</details>
 
 		<!-- Tier 2: Networking & health (Health probe only for IsSelf) -->
-		<details class="panel disclosure-panel" open?={ form.HasNetworkingOrHealth() || strings.Contains(errMsg, "health URL") || strings.Contains(errMsg, "publish") }>
+		<details class="panel disclosure-panel" open?={ form.HasNetworkingOrHealth() || strings.Contains(errMsg, "health URL:") || strings.Contains(errMsg, "publish") }>
 			<summary class="disclosure-summary">
 				if form.IsSelf {
 					<span class="disclosure-title">Health probe</span>

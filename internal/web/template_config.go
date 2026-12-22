@@ -157,6 +157,26 @@ func (f TemplateFormData) ProxySummary() string {
 	return domain
 }
 
+func (f TemplateFormData) HasCustomPostgresDefaults() bool {
+	def := defaultTemplateFormData()
+	return strings.TrimSpace(f.PostgresImage) != def.PostgresImage ||
+		strings.TrimSpace(f.PostgresPasswordEnv) != def.PostgresPasswordEnv ||
+		strings.TrimSpace(f.PostgresConnectionURLEnv) != def.PostgresConnectionURLEnv ||
+		strings.TrimSpace(f.PostgresReadyTimeout) != def.PostgresReadyTimeout
+}
+
+func (f TemplateFormData) PostgresDefaultsSummary() string {
+	img := strings.TrimSpace(f.PostgresImage)
+	if img == "" {
+		img = "postgres:16.4"
+	}
+	urlEnv := strings.TrimSpace(f.PostgresConnectionURLEnv)
+	if urlEnv == "" {
+		urlEnv = "DATABASE_URL"
+	}
+	return img + " · " + urlEnv
+}
+
 func buildTemplateConfigFromForm(mode string, f TemplateFormData) (string, error) {
 	cfg := deploytemplate.Config{
 		Version:        1,
