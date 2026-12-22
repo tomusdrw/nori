@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"io"
 	"io/fs"
 	"net/http"
 	"net/http/httptest"
@@ -221,7 +222,7 @@ func TestFeatureLayouts(t *testing.T) {
 			checkLayout(links.every(a => rect(a).width > 0 && rect(a).right <= document.documentElement.clientWidth), 'visible navigation');
 			const active = links.filter(a => a.hasAttribute('aria-current'));
 			checkLayout(active.length === 1 && active[0].textContent === ` + fmt.Sprintf("%q", page.section) + `, 'current section');
-			const tips = [...document.querySelectorAll('button.help-trigger')].filter(tip => !tip.closest('[hidden]'));
+			const tips = [...document.querySelectorAll('button.help-trigger')].filter(tip => !tip.closest('[hidden]') && !tip.closest('details:not([open])'));
 			if (` + fmt.Sprint(page.name == "services" || page.name == "backups" || page.name == "resources") + `) checkLayout(tips.length > 0, 'section help available');
 			for (const tip of tips) {
 				tip.scrollIntoView({block:'center'});
@@ -261,5 +262,44 @@ func TestFeatureLayouts(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestDisclosureHashOpensDetails(t *testing.T) {
+	browser := layoutTestBrowser(t)
+	static, err := fs.Sub(staticFS, "static")
+	if err != nil {
+		t.Fatal(err)
+	}
+	content := templ.ComponentFunc(func(_ context.Context, w io.Writer) error {
+		_, err := io.WriteString(w, `<details id="target-section" class="panel disclosure-panel"><summary class="disclosure-summary"><span class="disclosure-title">Section</span><span class="disclosure-status">Off</span></summary><div class="disclosure-body"><p>Body</p></div></details>`)
+		return err
+	})
+	var buf bytes.Buffer
+	if err := Layout("Test", "Settings", "csrf", content).Render(context.Background(), &buf); err != nil {
+		t.Fatal(err)
+	}
+	probe := `<script>window.addEventListener('load',()=>{const errors=[];const check=(ok,msg)=>{if(!ok)errors.push(msg)};const d=document.getElementById('target-section');check(Boolean(d && d.open),'hash opens disclosure');check(document.documentElement.scrollWidth<=document.documentElement.clientWidth,'page overflow');parent.document.body.dataset.layout=errors.join(',')||'ok';})</script>`
+	html := strings.Replace(buf.String(), "</body>", probe+"</body>", 1)
+	mux := http.NewServeMux()
+	mux.Handle("/static/", http.StripPrefix("/static/", http.FileServer(http.FS(static))))
+	mux.HandleFunc("/view", func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, html) })
+	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprintf(w, `<iframe width="%s" height="900" src="/view?%s#target-section"></iframe>`, url.QueryEscape(r.URL.RawQuery), url.QueryEscape(r.URL.RawQuery))
+	})
+	server := httptest.NewServer(mux)
+	t.Cleanup(server.Close)
+	for _, width := range []int{1280, 320} {
+		t.Run(fmt.Sprintf("width-%d", width), func(t *testing.T) {
+			dom, err := exec.Command(browser, "--headless=new", "--no-sandbox", "--disable-gpu", "--user-data-dir="+t.TempDir(), "--dump-dom", "--window-size=1366,1000", fmt.Sprintf("%s/?%d", server.URL, width)).Output()
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, result, _ := strings.Cut(string(dom), `data-layout="`)
+			result, _, _ = strings.Cut(result, `"`)
+			if result != "ok" {
+				t.Fatalf("disclosure probe: %q", result)
+			}
+		})
 	}
 }
