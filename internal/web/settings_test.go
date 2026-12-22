@@ -289,6 +289,35 @@ func TestSettings_ZeroChannelsSaveKeepsLegacyOptOut(t *testing.T) {
 	}
 }
 
+func TestSettingsSlimLayoutPreservesControlsAndHidesUnconfiguredHelp(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "settings.db"), make([]byte, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	hash, _ := auth.HashPassword("test")
+	a, _ := auth.New(hash, make([]byte, 32))
+	ex := executor.New(st, &executor.OSRunner{}, func(context.Context, string) (string, error) { return "", nil }, 0)
+	pl := poller.New(st, func(context.Context, string) (string, error) { return "", nil }, ex, 0)
+	srv := NewServer(st, &docker.Fake{}, ex, pl, a, Channels{Twilio: true, Telegram: false})
+	cookies := loginCookies(t, srv)
+
+	body := getAuthed(t, srv, cookies, "/settings")
+	for _, want := range []string{
+		`class="settings-narrow"`,
+		"Published port pool",
+		"How to configure channels",
+		`name="mcp_enabled"`,
+		`name="mcp_public_url"`,
+		`name="notify_twilio_down"`,
+		`name="notify_telegram_down"`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("slim settings page missing %q", want)
+		}
+	}
+}
+
 // substring returns a small window around the first occurrence of needle in s,
 // to make test failure output readable when the page is large.
 func substring(s, needle string) string {

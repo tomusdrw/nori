@@ -6,10 +6,11 @@ templ TerminalPage(csrf string, unavailable string) {
 
 templ TerminalContent(unavailable string) {
 	<section class="terminal-page" data-terminal-page>
-		<div class="page-heading terminal-heading">
-			<div>
+		<div class="terminal-toolbar">
+			<div class="terminal-toolbar-left">
 				<h1>Terminal</h1>
-				<p class="page-subtitle">A full Bash shell that keeps running after you close this browser.</p>
+				<span class="terminal-priv-badge">privileged</span>
+				@sectionHelp("help-terminal-priv", "Privileged shell", "Commands run inside Nori with access to its files and Docker socket. The tmux session survives browser disconnects; type exit to end it.")
 			</div>
 			<div class="terminal-session-meta">
 				if unavailable != "" {
@@ -24,13 +25,6 @@ templ TerminalContent(unavailable string) {
 					</span>
 					<button class="button button-secondary button-small" type="button" data-terminal-reconnect>Reconnect</button>
 				}
-			</div>
-		</div>
-		<div class="terminal-warning" role="note">
-			<span class="terminal-warning-icon" aria-hidden="true">!</span>
-			<div>
-				<strong>Privileged shell</strong>
-				<span>Commands run inside Nori with access to its files and Docker socket. The tmux session survives browser disconnects; type <code>exit</code> to end it.</span>
 			</div>
 		</div>
 		<div class="panel terminal-panel">

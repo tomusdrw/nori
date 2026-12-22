@@ -119,6 +119,11 @@ func TestFeatureLayouts(t *testing.T) {
 			const matrix = document.querySelector('.notify-matrix-wrap');
 			checkLayout(matrix.scrollWidth <= matrix.clientWidth + 1, 'notification controls fit');
 		`},
+		{"terminal", "Terminal", TerminalPage("csrf", ""), `
+			checkLayout(!document.querySelector('.terminal-warning'), 'no bulky terminal warning banner');
+			const host = document.querySelector('.terminal-host');
+			checkLayout(host && rect(host).width > 0 && rect(host).top < 260, 'terminal host starts near top');
+		`},
 		{"failed-deployment", "Services", DeploymentPage(deploymentProgressView{
 			ID: 184, ServiceName: rollback.ServiceName, Status: store.DeployFailed, Elapsed: "1m12s", Rollback: rollback, Log: "Candidate failed",
 		}, "csrf"), `
