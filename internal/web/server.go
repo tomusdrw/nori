@@ -726,6 +726,10 @@ func (s *Server) handleServiceCreate(w http.ResponseWriter, r *http.Request) {
 		PublishContainerPort: form.PublishContainerPort,
 		PublishRequireAuth:   form.PublishRequireAuth,
 	}
+	if form.TemplateError != "" {
+		s.renderServiceForm(w, r, form, false, "/services", form.TemplateError)
+		return
+	}
 	mode, config, err := normalizedTemplateConfig(form.DeploymentMode, form.TemplateConfig)
 	if err != nil {
 		s.renderServiceForm(w, r, form, false, "/services", err.Error())
@@ -811,6 +815,10 @@ func (s *Server) handleServiceUpdate(w http.ResponseWriter, r *http.Request) {
 			form.PublishPort = *svc.PublishPort
 		}
 		form.PublishStatus = s.publishStatus(&previous)
+	}
+	if !svc.IsSelf && form.TemplateError != "" {
+		s.renderServiceForm(w, r, form, true, "/services/"+svc.Name, form.TemplateError)
+		return
 	}
 	mode, config, err := normalizedTemplateConfig(form.DeploymentMode, form.TemplateConfig)
 	if err != nil {
@@ -1228,11 +1236,19 @@ func serviceForm(svc *store.Service) ServiceFormData {
 	if svc.PublishPort != nil {
 		port = *svc.PublishPort
 	}
+	tplForm := parseTemplateFormData(svc.TemplateConfig)
+	tplMode := "structured"
+	if tplForm.ParseError {
+		tplMode = "json"
+	}
 	return ServiceFormData{
 		Name: svc.Name, Description: svc.Description, IconURL: svc.IconURL, Group: svc.Group, WatchedImage: svc.WatchedImage, Policy: string(svc.Policy),
 		CronExpr: svc.CronExpr, DeployScript: svc.DeployScript, HealthURL: svc.HealthURL, IsSelf: svc.IsSelf,
-		ConfigVersion:  svc.ConfigVersion,
-		DeploymentMode: string(svc.DeploymentMode), TemplateConfig: svc.TemplateConfig,
+		ConfigVersion:        svc.ConfigVersion,
+		DeploymentMode:       string(svc.DeploymentMode),
+		TemplateConfig:       svc.TemplateConfig,
+		TemplateConfigMode:   tplMode,
+		TemplateForm:         tplForm,
 		ManualScript:         svc.DeploymentMode == store.DeploymentModeManualScript,
 		PublishEnabled:       svc.PublishEnabled,
 		PublishContainerPort: svc.PublishContainerPort,
@@ -1249,6 +1265,7 @@ func parseServiceForm(r *http.Request) ServiceFormData {
 	if mode == "" {
 		mode = string(store.DeploymentModeCustom)
 	}
+	templateConfigMode := strings.TrimSpace(r.FormValue("template_config_mode"))
 	templateConfig := r.FormValue("template_config")
 	switch mode {
 	case string(store.DeploymentModeSingleContainer):
@@ -1260,20 +1277,71 @@ func parseServiceForm(r *http.Request) ServiceFormData {
 			templateConfig = value
 		}
 	}
+	templateConfig = executor.NormalizeNewlines(templateConfig)
+	var (
+		tplForm  TemplateFormData
+		tplError string
+	)
+	isTemplateMode := mode == string(store.DeploymentModeSingleContainer) || mode == string(store.DeploymentModePostgres)
+	if isTemplateMode && templateConfigMode == "structured" {
+		tplForm = TemplateFormData{
+			InternalPort:             r.FormValue("tpl_internal_port"),
+			RestartPolicy:            r.FormValue("tpl_restart_policy"),
+			ServingNetwork:           r.FormValue("tpl_serving_network"),
+			HealthKind:               r.FormValue("tpl_health_kind"),
+			HealthURL:                r.FormValue("tpl_health_url"),
+			HealthCommand:            r.FormValue("tpl_health_command"),
+			HealthTimeout:            r.FormValue("tpl_health_timeout"),
+			Volumes:                  executor.NormalizeNewlines(r.FormValue("tpl_volumes")),
+			ProxyEnabled:             r.FormValue("tpl_proxy_enabled") == "1",
+			ProxyNetwork:             r.FormValue("tpl_proxy_network"),
+			ProxyDomain:              r.FormValue("tpl_proxy_domain"),
+			ProxyPort:                r.FormValue("tpl_proxy_port"),
+			ProxyBlueGreen:           r.FormValue("tpl_proxy_blue_green") == "1",
+			ProxyACMECompanion:       r.FormValue("tpl_proxy_acme_companion") == "1",
+			PostgresImage:            r.FormValue("tpl_pg_image"),
+			PostgresDatabase:         r.FormValue("tpl_pg_database"),
+			PostgresUser:             r.FormValue("tpl_pg_user"),
+			PostgresPasswordEnv:      r.FormValue("tpl_pg_password_env"),
+			PostgresConnectionURLEnv: r.FormValue("tpl_pg_connection_url_env"),
+			PostgresReadyTimeout:     r.FormValue("tpl_pg_ready_timeout"),
+		}
+		if built, err := buildTemplateConfigFromForm(mode, tplForm); err != nil {
+			tplError = err.Error()
+		} else {
+			templateConfig = built
+		}
+	} else {
+		tplForm = parseTemplateFormData(templateConfig)
+		if templateConfigMode == "" {
+			if tplForm.ParseError {
+				templateConfigMode = "json"
+			} else {
+				templateConfigMode = "structured"
+			}
+		}
+	}
 	configVersion, _ := strconv.ParseInt(r.FormValue("expected_config_version"), 10, 64)
 	publishEnabled := r.FormValue("publish_enabled") == "1"
 	publishContainerPort, _ := strconv.Atoi(strings.TrimSpace(r.FormValue("publish_container_port")))
 	publishRequireAuth := r.FormValue("publish_require_auth") == "1"
 	return ServiceFormData{
-		Description: executor.NormalizeNewlines(r.FormValue("description")),
-		IconURL:     r.PostFormValue("icon_url"),
-		Group:       r.PostFormValue("group"),
-		Name:        r.FormValue("name"), WatchedImage: r.FormValue("watched_image"),
-		Policy: r.FormValue("policy"), CronExpr: r.FormValue("cron_expr"), HealthURL: r.FormValue("health_url"),
-		DeployScript:   executor.NormalizeNewlines(r.FormValue("deploy_script")),
-		EnvFile:        executor.NormalizeNewlines(r.FormValue("env_file")),
-		ConfigVersion:  configVersion,
-		DeploymentMode: mode, TemplateConfig: executor.NormalizeNewlines(templateConfig),
+		Description:          executor.NormalizeNewlines(r.FormValue("description")),
+		IconURL:              r.PostFormValue("icon_url"),
+		Group:                r.PostFormValue("group"),
+		Name:                 r.FormValue("name"),
+		WatchedImage:         r.FormValue("watched_image"),
+		Policy:               r.FormValue("policy"),
+		CronExpr:             r.FormValue("cron_expr"),
+		HealthURL:            r.FormValue("health_url"),
+		DeployScript:         executor.NormalizeNewlines(r.FormValue("deploy_script")),
+		EnvFile:              executor.NormalizeNewlines(r.FormValue("env_file")),
+		ConfigVersion:        configVersion,
+		DeploymentMode:       mode,
+		TemplateConfig:       templateConfig,
+		TemplateConfigMode:   templateConfigMode,
+		TemplateForm:         tplForm,
+		TemplateError:        tplError,
 		ManualScript:         mode == string(store.DeploymentModeManualScript),
 		PublishEnabled:       publishEnabled,
 		PublishContainerPort: publishContainerPort,

@@ -48,7 +48,12 @@ func (s *Server) handleConfigHistory(w http.ResponseWriter, r *http.Request) {
 
 // Copying only prepares an unsaved form. No secret contents travel in URLs.
 func (s *Server) newServiceForm(w http.ResponseWriter, r *http.Request) (ServiceFormData, bool) {
-	form := ServiceFormData{Policy: "manual", DeploymentMode: string(store.DeploymentModeCustom)}
+	form := ServiceFormData{
+		Policy:             "manual",
+		DeploymentMode:     string(store.DeploymentModeCustom),
+		TemplateConfigMode: "structured",
+		TemplateForm:       defaultTemplateFormData(),
+	}
 	source := r.URL.Query().Get("source")
 	if source == "" {
 		return form, true
