@@ -1,5 +1,7 @@
 package web
 
+import "strings"
+
 templ ServiceFormPage(form ServiceFormData, csrf string, isEdit bool, action string, errMsg string) {
 	@Layout(formTitle(isEdit), "Services", csrf, serviceFormContent(form, csrf, isEdit, action, errMsg))
 }
@@ -9,6 +11,13 @@ func formTitle(isEdit bool) string {
 		return "Edit service"
 	}
 	return "New service"
+}
+
+func templateModeValue(form ServiceFormData) string {
+	if form.TemplateConfigMode == "json" || form.TemplateForm.ParseError {
+		return "json"
+	}
+	return "structured"
 }
 
 templ serviceFormContent(form ServiceFormData, csrf string, isEdit bool, action string, errMsg string) {
@@ -21,7 +30,7 @@ templ serviceFormContent(form ServiceFormData, csrf string, isEdit bool, action 
 				<h1>New service</h1>
 			}
 			if form.IsSelf {
-				<p class="page-subtitle">Launcher-managed self-update. You can change its deployment policy and runtime environment, but the image and handoff are protected.</p>
+				<p class="page-subtitle">Launcher-managed self-update. Policy, health probe, and non-protected environment values are editable.</p>
 			}
 		</div>
 	</section>
@@ -42,10 +51,12 @@ templ serviceFormContent(form ServiceFormData, csrf string, isEdit bool, action 
 		if isEdit && !form.IsSelf {
 			<input type="hidden" name="expected_config_version" value={ strconvItoa(int(form.ConfigVersion)) }/>
 		}
+
+		<!-- Tier 1: Core service configuration -->
 		<section class="panel form-panel">
 			<div class="panel-heading">
 				<div>
-					<h2>Service details</h2>
+					<h2>Basics</h2>
 				</div>
 			</div>
 			<div class="form-grid">
@@ -58,210 +69,375 @@ templ serviceFormContent(form ServiceFormData, csrf string, isEdit bool, action 
 					}
 					<span class="field-help">Used for the <code>nori.service</code> container label.</span>
 				</div>
-				<div class="field">
-					<label for="service-group">Dashboard group</label>
-					<input id="service-group" name="group" list="service-group-suggestions" value={ form.Group } placeholder="Ungrouped" aria-describedby="service-group-help"/>
-					<datalist id="service-group-suggestions">
-						for _, group := range form.GroupSuggestions {
-							<option value={ group }></option>
-						}
-					</datalist>
-					<span id="service-group-help" class="field-help">Choose an existing group or type a new name. Leave blank for Ungrouped.</span>
-				</div>
-				<div class="field">
-					<label for="service-icon">Icon URL <span class="field-help">(optional)</span></label>
-					<input id="service-icon" name="icon_url" type="url" value={ form.IconURL } maxlength="2048" placeholder="https://example.com/icon.png" aria-describedby="service-icon-help"/>
-					<span id="service-icon-help" class="field-help">Use an HTTPS image URL. Leave blank to show the service’s initial.</span>
-				</div>
-				<div class="field form-notes">
-					<label for="description">Description <span class="field-help">(optional)</span></label>
-					<textarea id="description" name="description" rows="3" aria-describedby="description-help">{ form.Description }</textarea>
-					<span id="description-help" class="field-help">Describe the service’s purpose and deployment details, such as environment, domains, dependencies, storage, and operational notes. Do not include secrets.</span>
-				</div>
 				if !form.IsSelf {
 					<div class="field">
 						<label for="deployment-mode">Deployment mode</label>
 						<select id="deployment-mode" name="deployment_mode" data-deployment-mode>
-							<option value="custom" selected?={ form.DeploymentMode == "custom" }>Custom deployment script</option>
+							<option value="custom" selected?={ form.DeploymentMode == "custom" || form.DeploymentMode == "" }>Custom deployment script</option>
 							<option value="manual_script" selected?={ form.DeploymentMode == "manual_script" }>Manual script (no watched image)</option>
 							<option value="single_container" selected?={ form.DeploymentMode == "single_container" }>Single container</option>
 							<option value="postgres" selected?={ form.DeploymentMode == "postgres" }>Application with PostgreSQL</option>
 						</select>
-						<span class="field-help">Choose Manual script to deploy on request without watching an image.</span>
 					</div>
 				}
 				<div class="field" data-watched-image-field hidden?={ form.ManualScript }>
 					<label for="watched-image">Watched image</label>
 					<input id="watched-image" name="watched_image" value={ form.WatchedImage } data-watched-image required?={ !form.ManualScript } disabled?={ form.ManualScript } placeholder="ghcr.io/you/app:latest" readonly?={ form.IsSelf }/>
-					<span class="field-help">The tag checked for newly published digests.</span>
+					<span class="field-help">Image tag watched for new digests.</span>
 				</div>
-				<div class="field" data-policy-field>
+				<div class="field" data-policy-field hidden?={ form.ManualScript }>
 					<label for="policy">Deployment policy</label>
 					<select id="policy" name="policy" data-policy-select disabled?={ form.ManualScript }>
-						<option value="manual" selected?={ form.Policy == "manual" }>Watch image, deploy on request</option>
+						<option value="manual" selected?={ form.Policy == "manual" || form.Policy == "" }>Watch image, deploy on request</option>
 						<option value="immediate" selected?={ form.Policy == "immediate" }>Deploy immediately</option>
 						<option value="scheduled" selected?={ form.Policy == "scheduled" }>On a schedule</option>
 					</select>
-					<span class="field-help">Controls what happens when a new digest is found.</span>
 				</div>
 				<input type="hidden" name="policy" value="manual" data-manual-policy disabled?={ !form.ManualScript }/>
-				<div class="field" data-cron-field hidden?={ form.ManualScript }>
+				<div class="field" data-cron-field hidden?={ form.ManualScript || form.Policy != "scheduled" }>
 					<label for="cron-expr">Cron expression</label>
-					<input id="cron-expr" name="cron_expr" value={ form.CronExpr } placeholder="0 3 * * *"/>
-					<span class="field-help">For example, <code>0 3 * * *</code> deploys daily at 03:00.</span>
-				</div>
-				<div class="field">
-					<label for="health-url">Health URL</label>
-					<input id="health-url" name="health_url" value={ form.HealthURL } placeholder="https://service.example/health"/>
-					<span class="field-help">Optional health probe URL. If empty, no per-service probe is performed.</span>
+					<input id="cron-expr" name="cron_expr" value={ form.CronExpr } placeholder="0 3 * * *" disabled?={ form.ManualScript || form.Policy != "scheduled" }/>
+					<span class="field-help">Example: <code>0 3 * * *</code> (daily at 03:00).</span>
 				</div>
 			</div>
 		</section>
-		if !form.IsSelf {
-			<section class="panel form-panel">
+
+		<!-- Tier 1: Deployment definition & environment -->
+		<div class="editor-grid">
+			<section class="panel editor-panel" data-deployment-mode-panel="custom,manual_script" hidden?={ !form.IsSelf && form.DeploymentMode != "custom" && form.DeploymentMode != "" && !form.ManualScript }>
 				<div class="panel-heading">
-					<div>
-						<h2>Published HTTP port</h2>
-						if form.PublishPoolEnabled {
-							<p>Assign a persistent HTTP reverse-proxy port from Nori’s pool ({ form.PublishPoolRange }).</p>
-						} else {
-							<p>Pre-register a port pool with <code>--publish-ports</code> or <code>NORI_PUBLISH_PORT_RANGE</code> to enable publishing.</p>
-						}
+					<div class="help-heading">
+						<h2>Deployment script</h2>
+						@sectionHelp("help-deploy-script", "Available script variables", "Image-watched scripts receive $SERVICE, $IMAGE, $TARGET_IMAGE, $TARGET_DIGEST, and $ENV_FILE. Pull and run $TARGET_IMAGE to support rollback. Manual scripts receive $SERVICE, $ENV_FILE, and your service environment variables.")
+					</div>
+					<div class="panel-heading-actions">
+						<div class="editor-health" data-validation-status="bash"><span class="validation-dot"></span><span data-validation-message>Checking Bash…</span></div>
 					</div>
 				</div>
-				<div class="form-grid">
-					<div class="field">
-						<label>
-							<input type="checkbox" name="publish_enabled" value="1" checked?={ form.PublishEnabled } disabled?={ !form.PublishPoolEnabled && !form.PublishEnabled }/>
-							Publish HTTP port through Nori
-						</label>
-						if form.PublishPort > 0 {
-							<span class="field-help">
-								Assigned port: <code>:{ strconvItoa(form.PublishPort) }</code>
-								if form.PublishStatus == "out_of_range" {
-									<span> (out of range — saving will assign a new port from { form.PublishPoolRange })</span>
-								} else if form.PublishStatus == "pool_disabled" {
-									<span> (pool disabled)</span>
-								}
-							</span>
-						} else if form.PublishPoolEnabled {
-							<span class="field-help">Assigned automatically from pool { form.PublishPoolRange } on save.</span>
-						} else {
-							<span class="field-help">Publishing is currently disabled on this Nori instance.</span>
-						}
-					</div>
-					<div class="field">
-						<label for="publish-container-port">Container port</label>
-						if form.PublishContainerPort > 0 {
-							<input id="publish-container-port" type="number" min="1" max="65535" name="publish_container_port" value={ strconvItoa(form.PublishContainerPort) } placeholder="8765"/>
-						} else {
-							<input id="publish-container-port" type="number" min="1" max="65535" name="publish_container_port" value="" placeholder="8765"/>
-						}
-						<span class="field-help">HTTP port inside the container (must bind <code>0.0.0.0</code>). For templates, leave blank to use <code>internal_port</code>. Custom scripts receive <code>$NORI_PUBLISH_NETWORK</code>, <code>$NORI_PUBLISH_PORT</code>, and <code>$NORI_PUBLISH_TARGET_PORT</code>.</span>
-					</div>
-					<div class="field">
-						<label>
-							<input type="checkbox" name="publish_require_auth" value="1" checked?={ form.PublishRequireAuth }/>
-							Require Nori login
-						</label>
-						<span class="field-help">Protects the published port with Nori’s admin login and scrubs Nori cookies before forwarding upstream.</span>
-					</div>
+				if isEdit {
+					@configHistory(form.Name, "script", "deploy_script", form.IsSelf)
+				}
+				<textarea class="code-editor" name="deploy_script" data-editor="bash" aria-label="Bash deployment script" spellcheck="false" placeholder="Write the Bash deployment steps." readonly?={ form.IsSelf }>{ form.DeployScript }</textarea>
+				<div class="editor-footer">
+					<span data-manual-script-help hidden?={ !form.ManualScript }>Bash · <code>$SERVICE</code>, <code>$ENV_FILE</code></span>
+					<span data-image-script-help hidden?={ form.ManualScript }>Bash · <code>$TARGET_IMAGE</code>, <code>$ENV_FILE</code></span>
+					<span><kbd>⌘</kbd><kbd>S</kbd> to save</span>
 				</div>
 			</section>
-		}
 
-		<div class="editor-grid">
-		<section class="panel editor-panel" data-deployment-mode-panel="custom,manual_script" hidden?={ !form.IsSelf && form.DeploymentMode != "custom" && !form.ManualScript }>
-			<div class="panel-heading">
-				<div>
-					<h2>Deployment script</h2>
-					<p data-manual-script-help hidden?={ !form.ManualScript }>Runs with <code>$SERVICE</code>, <code>$ENV_FILE</code> and your service environment variables. Image and digest variables are unavailable.</p>
-					<p data-image-script-help hidden?={ form.ManualScript }>Runs with <code>$SERVICE</code>, <code>$IMAGE</code>, <code>$TARGET_IMAGE</code>, <code>$TARGET_DIGEST</code> and <code>$ENV_FILE</code> injected. Pull and run <code>$TARGET_IMAGE</code> to support rollback.</p>
-				</div>
-				<div class="panel-heading-actions">
-					<div class="editor-health" data-validation-status="bash"><span class="validation-dot"></span><span data-validation-message>Checking Bash…</span></div>
-				</div>
-			</div>
-            if isEdit {
-                @configHistory(form.Name, "script", "deploy_script", form.IsSelf)
-            }
-			<textarea class="code-editor" name="deploy_script" data-editor="bash" aria-label="Bash deployment script" spellcheck="false" placeholder="Write the Bash deployment steps. Available variables are listed above." readonly?={ form.IsSelf }>{ form.DeployScript }</textarea>
-			<div class="editor-footer">
-				<span>Bash · syntax checked before save and deploy</span>
-				<span><kbd>⌘</kbd><kbd>S</kbd> to save</span>
-			</div>
-		</section>
+			if !form.IsSelf {
+				<section class="panel form-panel template-panel" data-deployment-mode-panel="single_container,postgres" hidden?={ form.DeploymentMode != "single_container" && form.DeploymentMode != "postgres" }>
+					<div class="panel-heading">
+						<div class="help-heading">
+							<h2>Template configuration</h2>
+							@sectionHelp("help-template-config", "Managed deployment templates", "Nori builds and manages containers, private networks, and rollback states from these settings. Secrets stay encrypted in the Environment file panel.")
+						</div>
+					</div>
+					<input type="hidden" name="template_config_mode" value={ templateModeValue(form) } data-template-config-mode/>
+					<div class="form-grid">
+						<div class="field">
+							<label for="tpl-internal-port">Internal port</label>
+							<input id="tpl-internal-port" name="tpl_internal_port" type="number" min="1" max="65535" value={ form.TemplateForm.InternalPort } placeholder="8080" data-tpl-field/>
+						</div>
+						<div class="field">
+							<label for="tpl-restart-policy">Restart policy</label>
+							<select id="tpl-restart-policy" name="tpl_restart_policy" data-tpl-field>
+								<option value="unless-stopped" selected?={ form.TemplateForm.RestartPolicy == "unless-stopped" || form.TemplateForm.RestartPolicy == "" }>unless-stopped</option>
+								<option value="always" selected?={ form.TemplateForm.RestartPolicy == "always" }>always</option>
+								<option value="on-failure" selected?={ form.TemplateForm.RestartPolicy == "on-failure" }>on-failure</option>
+								<option value="no" selected?={ form.TemplateForm.RestartPolicy == "no" }>no</option>
+							</select>
+						</div>
+						<div class="field">
+							<label for="tpl-health-kind">Health check</label>
+							<select id="tpl-health-kind" name="tpl_health_kind" data-tpl-field data-tpl-health-kind>
+								<option value="url" selected?={ form.TemplateForm.HealthKind != "command" }>HTTP URL</option>
+								<option value="command" selected?={ form.TemplateForm.HealthKind == "command" }>Container command</option>
+							</select>
+						</div>
+						<div class="field">
+							<label for="tpl-health-timeout">Health timeout (s)</label>
+							<input id="tpl-health-timeout" name="tpl_health_timeout" type="number" min="5" max="300" value={ form.TemplateForm.HealthTimeout } placeholder="30" data-tpl-field/>
+						</div>
+						<div class="field field-wide" data-tpl-health-url-field hidden?={ form.TemplateForm.HealthKind == "command" }>
+							<label for="tpl-health-url">Health check URL</label>
+							<input id="tpl-health-url" name="tpl_health_url" value={ form.TemplateForm.HealthURL } placeholder="https://app.example/health" data-tpl-field disabled?={ form.TemplateForm.HealthKind == "command" }/>
+						</div>
+						<div class="field field-wide" data-tpl-health-command-field hidden?={ form.TemplateForm.HealthKind != "command" }>
+							<label for="tpl-health-command">Health check command</label>
+							<input id="tpl-health-command" name="tpl_health_command" value={ form.TemplateForm.HealthCommand } placeholder="curl -f http://localhost:8080/health" data-tpl-field disabled?={ form.TemplateForm.HealthKind != "command" }/>
+						</div>
+					</div>
 
-		<section class="panel form-panel template-panel" data-deployment-mode-panel="single_container" hidden?={ form.DeploymentMode != "single_container" }>
-			<div class="panel-heading"><div><h2>Single-container template</h2><p>Structured configuration for the managed application container. Values in the environment editor remain encrypted and are never included here.</p></div></div>
-			<div class="form-grid"><div class="field form-notes"><label for="template-config">Template configuration</label><textarea id="template-config" name="template_config_single" class="code-editor" spellcheck="false" aria-label="Single-container template configuration" placeholder='{"version":1,"internal_port":8080,"restart_policy":"unless-stopped","health":{"url":"https://app.example/health","timeout_seconds":30}}'>{ form.TemplateConfig }</textarea><span class="field-help">Use a versioned JSON object. Include named volumes, serving network, proxy settings, and exactly one bounded health URL or command when needed.</span></div></div>
-			@blueGreenTemplateHelp()
-			if form.TemplatePreview != "" {
-				<div class="form-notes"><span class="field-help">Read-only deployment preview</span><pre class="history-preview">{ form.TemplatePreview }</pre></div>
+					<div class="template-subsection" data-postgres-fields hidden?={ form.DeploymentMode != "postgres" }>
+						<div class="template-subsection-head">
+							<h3>PostgreSQL database</h3>
+						</div>
+						<div class="form-grid">
+							<div class="field">
+								<label for="tpl-pg-image">Postgres image</label>
+								<input id="tpl-pg-image" name="tpl_pg_image" value={ form.TemplateForm.PostgresImage } placeholder="postgres:16.4" data-tpl-field/>
+							</div>
+							<div class="field">
+								<label for="tpl-pg-ready-timeout">Ready timeout (s)</label>
+								<input id="tpl-pg-ready-timeout" name="tpl_pg_ready_timeout" type="number" min="5" max="300" value={ form.TemplateForm.PostgresReadyTimeout } placeholder="30" data-tpl-field/>
+							</div>
+							<div class="field">
+								<label for="tpl-pg-database">Database name</label>
+								<input id="tpl-pg-database" name="tpl_pg_database" value={ form.TemplateForm.PostgresDatabase } placeholder="app" data-tpl-field/>
+							</div>
+							<div class="field">
+								<label for="tpl-pg-user">Database user</label>
+								<input id="tpl-pg-user" name="tpl_pg_user" value={ form.TemplateForm.PostgresUser } placeholder="app" data-tpl-field/>
+							</div>
+							<div class="field">
+								<label for="tpl-pg-password-env">Password env key</label>
+								<input id="tpl-pg-password-env" name="tpl_pg_password_env" value={ form.TemplateForm.PostgresPasswordEnv } placeholder="POSTGRES_PASSWORD" data-tpl-field/>
+							</div>
+							<div class="field">
+								<label for="tpl-pg-connection-url-env">Connection URL env key</label>
+								<input id="tpl-pg-connection-url-env" name="tpl_pg_connection_url_env" value={ form.TemplateForm.PostgresConnectionURLEnv } placeholder="DATABASE_URL" data-tpl-field/>
+							</div>
+						</div>
+					</div>
+
+					<details class="disclosure-sub" open?={ form.TemplateForm.HasNetworkOrVolumes() || strings.Contains(errMsg, "volume") || strings.Contains(errMsg, "network") }>
+						<summary>
+							<span>Volumes &amp; serving network</span>
+							<span class="disclosure-status">{ form.TemplateForm.NetworkVolumesSummary() }</span>
+						</summary>
+						<div class="form-grid">
+							<div class="field field-wide">
+								<label for="tpl-serving-network">Serving network <span class="field-hint">(optional)</span></label>
+								<input id="tpl-serving-network" name="tpl_serving_network" value={ form.TemplateForm.ServingNetwork } placeholder="proxy" data-tpl-field/>
+							</div>
+							<div class="field field-wide">
+								<label for="tpl-volumes">Named volumes <span class="field-hint">(one per line: name:/container/path)</span></label>
+								<textarea id="tpl-volumes" name="tpl_volumes" rows="3" spellcheck="false" placeholder="data:/var/lib/app" data-tpl-field>{ form.TemplateForm.Volumes }</textarea>
+							</div>
+						</div>
+					</details>
+
+					<details class="disclosure-sub" open?={ form.TemplateForm.HasProxy() || strings.Contains(errMsg, "proxy") || strings.Contains(errMsg, "blue-green") || strings.Contains(errMsg, "acme") }>
+						<summary>
+							<span>Reverse proxy (nginx-proxy)</span>
+							<span class="disclosure-status">{ form.TemplateForm.ProxySummary() }</span>
+						</summary>
+						<div class="form-grid">
+							<div class="field field-wide">
+								<div class="help-heading">
+									<label class="inline-check">
+										<input type="checkbox" name="tpl_proxy_enabled" value="1" checked?={ form.TemplateForm.ProxyEnabled } data-tpl-field data-tpl-proxy-enabled/>
+										<span>Attach to nginx-proxy</span>
+									</label>
+									@sectionHelp("help-blue-green", "Blue-green & ACME proxy routing", "For zero-downtime blue-green deploys behind nginx-proxy, enable Blue-green deploys and use a Container command health check. Enable ACME companion to let acme-companion manage certificates for the proxy domain.")
+								</div>
+							</div>
+							<div class="field" data-tpl-proxy-field>
+								<label for="tpl-proxy-network">Proxy network</label>
+								<input id="tpl-proxy-network" name="tpl_proxy_network" value={ form.TemplateForm.ProxyNetwork } placeholder="nginx-proxy" data-tpl-field/>
+							</div>
+							<div class="field" data-tpl-proxy-field>
+								<label for="tpl-proxy-domain">Domain</label>
+								<input id="tpl-proxy-domain" name="tpl_proxy_domain" value={ form.TemplateForm.ProxyDomain } placeholder="app.example.com" data-tpl-field/>
+							</div>
+							<div class="field" data-tpl-proxy-field>
+								<label for="tpl-proxy-port">Proxy port <span class="field-hint">(defaults to internal port)</span></label>
+								<input id="tpl-proxy-port" name="tpl_proxy_port" type="number" min="1" max="65535" value={ form.TemplateForm.ProxyPort } placeholder="8080" data-tpl-field/>
+							</div>
+							<div class="field check-options" data-tpl-proxy-field>
+								<label class="inline-check">
+									<input type="checkbox" name="tpl_proxy_blue_green" value="1" checked?={ form.TemplateForm.ProxyBlueGreen } data-tpl-field/>
+									<span>Blue-green deploys</span>
+								</label>
+								<label class="inline-check">
+									<input type="checkbox" name="tpl_proxy_acme_companion" value="1" checked?={ form.TemplateForm.ProxyACMECompanion } data-tpl-field/>
+									<span>ACME companion TLS</span>
+								</label>
+							</div>
+						</div>
+					</details>
+
+					<details class="disclosure-sub" open?={ form.TemplateConfigMode == "json" || form.TemplateForm.ParseError }>
+						<summary>
+							<span>Advanced: Preview &amp; Raw JSON</span>
+							<span class="disclosure-status">JSON</span>
+						</summary>
+						<div class="panel-body">
+							if form.TemplatePreview != "" {
+								<div class="field">
+									<span class="field-help">Deployment plan preview</span>
+									<pre class="history-preview">{ form.TemplatePreview }</pre>
+								</div>
+							}
+							<div class="field">
+								<label for="template-config">Raw template JSON</label>
+								<textarea id="template-config" name="template_config" class="code-editor template-raw-json" data-template-raw-json spellcheck="false" rows="8" aria-label="Raw template configuration JSON">{ form.TemplateConfig }</textarea>
+								<span class="field-help">Edits here override structured fields until you edit a form field above.</span>
+							</div>
+						</div>
+					</details>
+				</section>
 			}
-		</section>
 
-		<section class="panel form-panel template-panel" data-deployment-mode-panel="postgres" hidden?={ form.DeploymentMode != "postgres" }>
-			<div class="panel-heading"><div><h2>Application with PostgreSQL</h2><p>Use the same structured application fields plus an explicit PostgreSQL image and environment key bindings.</p></div></div>
-			<div class="form-grid"><div class="field form-notes"><label for="template-config-postgres">Template configuration</label><textarea id="template-config-postgres" name="template_config_postgres" class="code-editor" spellcheck="false" aria-label="PostgreSQL template configuration" placeholder='{"version":1,"internal_port":8080,"restart_policy":"unless-stopped","health":{"command":"curl -f http://localhost:8080/health","timeout_seconds":30},"postgres":{"image":"postgres:16.4","database":"app","user":"app","password_env":"POSTGRES_PASSWORD","connection_url_env":"DATABASE_URL","ready_timeout_seconds":30}}'>{ form.TemplateConfig }</textarea><span class="field-help">Nori creates only labeled private database resources and requires a matching private connection URL before changing the application.</span></div></div>
-			@blueGreenTemplateHelp()
-			if form.TemplatePreview != "" {
-				<div class="form-notes"><span class="field-help">Read-only deployment preview</span><pre class="history-preview">{ form.TemplatePreview }</pre></div>
-			}
-		</section>
-
-		<section class="panel editor-panel">
-			<div class="panel-heading">
-				<div>
-					<h2>Environment file</h2>
+			<section class="panel editor-panel">
+				<div class="panel-heading">
+					<div>
+						<h2>Environment file</h2>
+						if form.IsSelf {
+							<p>Protected launcher secrets stay hidden. Save these values, then use Re-deploy to apply them.</p>
+						} else {
+							<p>Encrypted at rest as a complete <code>.env</code> file.</p>
+						}
+					</div>
+					<div class="panel-heading-actions">
+						<div class="editor-health" data-validation-status={ environmentEditorKind(form) }><span class="validation-dot"></span><span data-validation-message>Checking .env…</span></div>
+					</div>
+				</div>
+				if isEdit {
+					@configHistory(form.Name, "env", "env_file", false)
+				}
+				<textarea class="code-editor" name="env_file" data-editor={ environmentEditorKind(form) } aria-label={ environmentEditorLabel(form) } spellcheck="false" placeholder="# One complete .env file&#10;DATABASE_URL=postgres://...&#10;LOG_LEVEL=info">{ form.EnvFile }</textarea>
+				<div class="editor-footer">
 					if form.IsSelf {
-						<p>Launcher-managed secrets are hidden and preserved. Save these values, then use Re-deploy to apply them.</p>
+						<span class="secure-note">◆ Protected launcher keys stay hidden</span>
+						<span>Docker env-file</span>
 					} else {
-						<p>Paste the complete contents of the service’s <code>.env</code> file.</p>
+						<span class="secure-note">◆ Encrypted at rest</span>
+						<span>Dotenv syntax</span>
 					}
 				</div>
-				<div class="panel-heading-actions">
-					<div class="editor-health" data-validation-status={ environmentEditorKind(form) }><span class="validation-dot"></span><span data-validation-message>Checking .env…</span></div>
+			</section>
+		</div>
+
+		<!-- Tier 2: Optional organization & display -->
+		<details class="panel disclosure-panel" open?={ strings.Contains(errMsg, "icon_url") }>
+			<summary class="disclosure-summary">
+				<span class="disclosure-title">Organization &amp; display</span>
+				<span class="disclosure-status">{ form.OrganizationSummary() }</span>
+			</summary>
+			<div class="disclosure-body">
+				<div class="form-grid">
+					<div class="field">
+						<label for="service-group">Dashboard group</label>
+						<input id="service-group" name="group" list="service-group-suggestions" value={ form.Group } placeholder="Ungrouped"/>
+						<datalist id="service-group-suggestions">
+							for _, group := range form.GroupSuggestions {
+								<option value={ group }></option>
+							}
+						</datalist>
+					</div>
+					<div class="field">
+						<label for="service-icon">Icon URL <span class="field-hint">(HTTPS)</span></label>
+						<input id="service-icon" name="icon_url" type="url" value={ form.IconURL } maxlength="2048" placeholder="https://example.com/icon.png"/>
+					</div>
+					<div class="field field-wide">
+						<label for="description">Description <span class="field-hint">(operational notes, no secrets)</span></label>
+						<textarea id="description" name="description" rows="2">{ form.Description }</textarea>
+					</div>
 				</div>
 			</div>
-            if isEdit {
-                @configHistory(form.Name, "env", "env_file", false)
-            }
-			<textarea class="code-editor" name="env_file" data-editor={ environmentEditorKind(form) } aria-label={ environmentEditorLabel(form) } spellcheck="false" placeholder="# One complete .env file&#10;DATABASE_URL=postgres://...&#10;LOG_LEVEL=info">{ form.EnvFile }</textarea>
-			<div class="editor-footer">
+		</details>
+
+		<!-- Tier 2: Networking & health (Health probe only for IsSelf) -->
+		<details class="panel disclosure-panel" open?={ form.HasNetworkingOrHealth() || strings.Contains(errMsg, "health URL") || strings.Contains(errMsg, "publish") }>
+			<summary class="disclosure-summary">
 				if form.IsSelf {
-					<span class="secure-note">◆ Protected launcher keys stay hidden and unchanged</span>
-					<span>Docker env-file syntax</span>
+					<span class="disclosure-title">Health probe</span>
 				} else {
-					<span class="secure-note">◆ The complete file is encrypted at rest</span>
-					<span>Dotenv syntax</span>
+					<span class="disclosure-title">Networking &amp; health</span>
 				}
+				<span class="disclosure-status">{ form.NetworkingSummary() }</span>
+			</summary>
+			<div class="disclosure-body">
+				<div class="form-grid">
+					if !form.IsSelf {
+						<div class="field field-wide">
+							<div class="help-heading">
+								<label class="inline-check">
+									<input type="checkbox" name="publish_enabled" value="1" checked?={ form.PublishEnabled } disabled?={ !form.PublishPoolEnabled && !form.PublishEnabled } data-publish-enabled/>
+									<span>Publish HTTP port through Nori</span>
+								</label>
+								@sectionHelp("help-publish-port", "Published HTTP port", "Assigns a persistent reverse-proxy port from Nori's pool. Custom scripts receive $NORI_PUBLISH_NETWORK, $NORI_PUBLISH_PORT, and $NORI_PUBLISH_TARGET_PORT. For templates, leave Container port blank to use internal_port.")
+							</div>
+							if form.PublishPort > 0 {
+								<span class="field-help">
+									Assigned: <code>:{ strconvItoa(form.PublishPort) }</code>
+									if form.PublishStatus == "out_of_range" {
+										<span> (out of range — save to reassign from { form.PublishPoolRange })</span>
+									} else if form.PublishStatus == "pool_disabled" {
+										<span> (pool disabled)</span>
+									}
+								</span>
+							} else if form.PublishPoolEnabled {
+								<span class="field-help">Pool: { form.PublishPoolRange } (assigned on save).</span>
+							} else {
+								<span class="field-help">Disabled on this instance — set <code>--publish-ports</code> or <code>NORI_PUBLISH_PORT_RANGE</code>.</span>
+							}
+						</div>
+						<div class="field" data-publish-detail>
+							<label for="publish-container-port">Container port</label>
+							if form.PublishContainerPort > 0 {
+								<input id="publish-container-port" type="number" min="1" max="65535" name="publish_container_port" value={ strconvItoa(form.PublishContainerPort) } placeholder="8765"/>
+							} else {
+								<input id="publish-container-port" type="number" min="1" max="65535" name="publish_container_port" value="" placeholder="8765"/>
+							}
+							<span class="field-help">HTTP port bound to <code>0.0.0.0</code> inside the container.</span>
+						</div>
+						<div class="field" data-publish-detail>
+							<label class="inline-check publish-auth-check">
+								<input type="checkbox" name="publish_require_auth" value="1" checked?={ form.PublishRequireAuth }/>
+								<span>Require Nori login</span>
+							</label>
+							<span class="field-help">Protects the published port with admin login.</span>
+						</div>
+					}
+					<div class="field field-wide">
+						<label for="health-url">Health URL <span class="field-hint">(optional external probe)</span></label>
+						<input id="health-url" name="health_url" value={ form.HealthURL } placeholder="https://service.example/health"/>
+					</div>
+				</div>
 			</div>
-		</section>
-		</div>
+		</details>
 
 		<div class="form-actions">
 			<a class="button button-secondary" href={ serviceBackURL(form, isEdit) }>Cancel</a>
 			<button class="button button-primary" type="submit">Save service</button>
 		</div>
 	</form>
-	if isEdit && !form.IsSelf && (form.DeploymentMode == "single_container" || form.DeploymentMode == "postgres") {
-		<section class="danger-zone">
-			<div><h2>Convert to Custom script</h2><p>This one-way conversion writes an inspectable Bash script and stops structured template management.</p></div>
-			<form method="post" action={ templ.SafeURL("/services/" + form.Name + "/convert-to-custom") }><input type="hidden" name="csrf_token" value={ csrf }/><button class="button button-secondary" type="submit" onclick="return confirm('Convert this managed template to a Custom script?')">Convert to Custom</button></form>
-		</section>
-	}
+
+	<!-- Tier 3: Danger zone -->
 	if isEdit && !form.IsSelf {
-		<section class="danger-zone">
-			<div>
-				<h2>Delete service</h2>
-				<p>Remove its configuration and deployment history from Nori.</p>
+		<details class="panel disclosure-panel danger-disclosure">
+			<summary class="disclosure-summary">
+				<span class="disclosure-title">Danger zone</span>
+				<span class="disclosure-status">Destructive actions</span>
+			</summary>
+			<div class="disclosure-body">
+				if form.DeploymentMode == "single_container" || form.DeploymentMode == "postgres" {
+					<div class="danger-row">
+						<div>
+							<strong>Convert to Custom script</strong>
+							<p>One-way conversion into an editable Bash script.</p>
+						</div>
+						<form method="post" action={ templ.SafeURL("/services/" + form.Name + "/convert-to-custom") }>
+							<input type="hidden" name="csrf_token" value={ csrf }/>
+							<button class="button button-secondary button-small" type="submit" onclick="return confirm('Convert this managed template to a Custom script?')">Convert to Custom</button>
+						</form>
+					</div>
+				}
+				<div class="danger-row">
+					<div>
+						<strong>Delete service</strong>
+						<p>Remove configuration and deployment history from Nori.</p>
+					</div>
+					<form method="post" action={ templ.SafeURL("/services/" + form.Name + "/delete") }>
+						<input type="hidden" name="csrf_token" value={ csrf }/>
+						<button class="button button-danger button-small" type="submit" onclick="return confirm('Delete this service and its history?')">Delete service</button>
+					</form>
+				</div>
 			</div>
-			<form method="post" action={ templ.SafeURL("/services/" + form.Name + "/delete") }>
-				<input type="hidden" name="csrf_token" value={ csrf }/>
-				<button class="button button-danger" type="submit" onclick="return confirm('Delete this service and its history?')">Delete service</button>
-			</form>
-		</section>
+		</details>
 	}
 }
 
@@ -286,29 +462,22 @@ func environmentEditorLabel(form ServiceFormData) string {
 	return "Dotenv environment file"
 }
 
-
 templ configHistory(name, kind, target string, readOnly bool) {
-    <details class="config-history" data-history-kind={ kind } data-history-url={ "/services/" + name + "/history/" + kind } data-history-target={ target } data-history-source={ name }>
-        <summary>Version history</summary>
-        <div class="history-content">
-            <label for={ "history-" + kind }>Saved version</label>
-            <select id={ "history-" + kind } data-history-select disabled><option>Loading versions…</option></select>
-            <textarea class="history-preview" data-history-preview readonly aria-label={ "Saved " + kind + " version" } spellcheck="false" placeholder="Select a version to preview its contents"></textarea>
-            <div class="history-actions">
-                if !readOnly {
-                    <button type="button" class="button button-secondary button-small" data-history-use disabled>Use in editor</button>
-                }
-                <button type="button" class="button button-secondary button-small" data-history-copy disabled>Copy contents</button>
-                <a class="button button-ghost button-small" data-history-new hidden>Use in new service</a>
-            </div>
-            <p class="field-help">Using a version fills the editor. Save the service to create a new version.</p>
-            <p class="field-help" data-history-status role="status" aria-live="polite"></p>
-        </div>
-    </details>
-}
-
-templ blueGreenTemplateHelp() {
-	<div class="form-notes">
-		<span class="field-help">For blue-green deploys behind nginx-proxy, set <code>proxy.blue_green</code> to <code>true</code> and use a <code>health.command</code> that checks readiness inside the new container. Nori routes traffic through a stable proxy and switches it once the candidate is ready. Set <code>proxy.acme_companion</code> to <code>true</code> to let your existing acme-companion renew the certificate for <code>proxy.domain</code>.</span>
-	</div>
+	<details class="config-history" data-history-kind={ kind } data-history-url={ "/services/" + name + "/history/" + kind } data-history-target={ target } data-history-source={ name }>
+		<summary>Version history</summary>
+		<div class="history-content">
+			<label for={ "history-" + kind }>Saved version</label>
+			<select id={ "history-" + kind } data-history-select disabled><option>Loading versions…</option></select>
+			<textarea class="history-preview" data-history-preview readonly aria-label={ "Saved " + kind + " version" } spellcheck="false" placeholder="Select a version to preview its contents"></textarea>
+			<div class="history-actions">
+				if !readOnly {
+					<button type="button" class="button button-secondary button-small" data-history-use disabled>Use in editor</button>
+				}
+				<button type="button" class="button button-secondary button-small" data-history-copy disabled>Copy contents</button>
+				<a class="button button-ghost button-small" data-history-new hidden>Use in new service</a>
+			</div>
+			<p class="field-help">Using a version fills the editor. Save the service to create a new version.</p>
+			<p class="field-help" data-history-status role="status" aria-live="polite"></p>
+		</div>
+	</details>
 }

@@ -390,3 +390,62 @@ func TestParseTemplateFormDataMarksInvalidJSON(t *testing.T) {
 		t.Fatalf("expected ParseError=true for invalid JSON, got %+v", parsed)
 	}
 }
+
+func TestServiceFormRendersStructuredTemplateFieldsAndTieredDisclosures(t *testing.T) {
+	form := ServiceFormData{
+		Name:               "billing",
+		Policy:             "manual",
+		DeploymentMode:     string(store.DeploymentModePostgres),
+		TemplateConfigMode: "structured",
+		TemplateForm:       defaultTemplateFormData(),
+		PublishPoolEnabled: true,
+		PublishPoolRange:   "18000–18049",
+	}
+	rr := httptest.NewRecorder()
+	if err := ServiceFormPage(form, "csrf", true, "/services/billing", "").Render(context.Background(), rr); err != nil {
+		t.Fatal(err)
+	}
+	body := rr.Body.String()
+	for _, want := range []string{
+		`name="template_config_mode"`,
+		`name="tpl_internal_port"`,
+		`name="tpl_health_kind"`,
+		`name="tpl_pg_image"`,
+		"Organization &amp; display",
+		"Networking &amp; health",
+		"Advanced: Preview &amp; Raw JSON",
+		"Danger zone",
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("service form missing %q", want)
+		}
+	}
+	if strings.Contains(body, `<option value="none"`) {
+		t.Errorf("tpl_health_kind must not offer an invalid 'none' option")
+	}
+}
+
+func TestServiceFormSelfRendersHealthProbeWithoutPublishOrDanger(t *testing.T) {
+	form := ServiceFormData{
+		Name:         "nori",
+		IsSelf:       true,
+		WatchedImage: "ghcr.io/nori/nori:latest",
+		Policy:       "manual",
+		HealthURL:    "https://nori.example/healthz",
+	}
+	rr := httptest.NewRecorder()
+	if err := ServiceFormPage(form, "csrf", true, "/services/nori", "").Render(context.Background(), rr); err != nil {
+		t.Fatal(err)
+	}
+	body := rr.Body.String()
+	for _, want := range []string{"Health probe", `name="health_url"`, "https://nori.example/healthz"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("self service form missing %q", want)
+		}
+	}
+	for _, unwanted := range []string{`name="publish_enabled"`, `name="deployment_mode"`, "Delete service"} {
+		if strings.Contains(body, unwanted) {
+			t.Errorf("self service form should not contain %q", unwanted)
+		}
+	}
+}

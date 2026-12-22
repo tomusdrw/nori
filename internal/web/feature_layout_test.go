@@ -144,6 +144,40 @@ func TestFeatureLayouts(t *testing.T) {
 				checkLayout(table.scrollWidth <= table.clientWidth + 1, 'service table overflow');
 			}
 		`},
+		{"service-new", "Services", ServiceFormPage(ServiceFormData{
+			Policy: "manual", DeploymentMode: string(store.DeploymentModeCustom),
+			TemplateConfigMode: "structured", TemplateForm: defaultTemplateFormData(),
+			PublishPoolEnabled: true, PublishPoolRange: "18000–18049", PublishRequireAuth: true,
+		}, "csrf", false, "/services", ""), `
+			const mode = document.querySelector('[data-deployment-mode]');
+			const policy = document.querySelector('[data-policy-select]');
+			const cron = document.querySelector('[data-cron-field]');
+			checkLayout(cron && cron.hidden, 'cron hidden when manual');
+			policy.value = 'immediate';
+			policy.dispatchEvent(new Event('change'));
+			checkLayout(cron.hidden, 'cron hidden when immediate');
+			policy.value = 'scheduled';
+			policy.dispatchEvent(new Event('change'));
+			checkLayout(!cron.hidden && !cron.querySelector('input').disabled, 'cron visible when scheduled');
+			mode.value = 'manual_script';
+			mode.dispatchEvent(new Event('change'));
+			checkLayout(cron.hidden, 'cron hidden for manual_script');
+			mode.value = 'single_container';
+			mode.dispatchEvent(new Event('change'));
+			const portInput = document.querySelector('[name="tpl_internal_port"]');
+			const pgFields = document.querySelector('[data-postgres-fields]');
+			checkLayout(portInput && !portInput.disabled && pgFields && pgFields.hidden, 'single_container shows app fields without postgres');
+			portInput.value = '8080';
+			portInput.dispatchEvent(new Event('input', { bubbles: true }));
+			const rawJson = document.querySelector('[data-template-raw-json]');
+			checkLayout(rawJson && rawJson.value.includes('"internal_port": 8080'), 'structured input syncs raw json');
+			rawJson.value = '{"version":1,"internal_port":9000,"restart_policy":"always","health":{"command":"true","timeout_seconds":10}}';
+			rawJson.dispatchEvent(new Event('input', { bubbles: true }));
+			checkLayout(document.querySelector('[data-template-config-mode]').value === 'json', 'raw json edit switches mode to json');
+			mode.value = 'postgres';
+			mode.dispatchEvent(new Event('change'));
+			checkLayout(!pgFields.hidden && !document.querySelector('[name="tpl_pg_image"]').disabled, 'postgres shows db fields');
+		`},
 		{"services", "Services", layoutDashboard(), `
 			const updateCard = document.querySelector('.service-card');
 			const version = rect(updateCard.querySelector('.version-summary'));
