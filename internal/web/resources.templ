@@ -1,9 +1,62 @@
 package web
 
-import "strconv"
-import "strings"
-import "nori/internal/backup"
-import "nori/internal/store"
+import (
+	"fmt"
+	"strconv"
+	"strings"
+
+	"nori/internal/backup"
+	"nori/internal/resources"
+	"nori/internal/store"
+)
+
+func hostAlertSummary(host resources.HostAlertPolicy, disk backup.DiskPolicy, hasBackups bool) string {
+	var parts []string
+	if host.CPUWarningPercent > 0 || host.CPUCriticalPercent > 0 {
+		parts = append(parts, fmt.Sprintf("CPU %g%%/%g%%", host.CPUWarningPercent, host.CPUCriticalPercent))
+	} else {
+		parts = append(parts, "CPU off")
+	}
+	if host.MemoryWarningPercent > 0 || host.MemoryCriticalPercent > 0 {
+		parts = append(parts, fmt.Sprintf("RAM %g%%/%g%%", host.MemoryWarningPercent, host.MemoryCriticalPercent))
+	} else {
+		parts = append(parts, "RAM off")
+	}
+	if hasBackups {
+		parts = append(parts, fmt.Sprintf("Disk %d%% / %d GiB", disk.WarningPercent, disk.WarningBytes/backup.GiB))
+	}
+	return strings.Join(parts, " · ")
+}
+
+func serviceLimitsSummary(l store.ResourceLimits) string {
+	var parts []string
+	if l.UsageBytes > 0 {
+		parts = append(parts, "Usage "+displayByteThreshold(l.UsageBytes))
+	}
+	if l.GrowthBytes > 0 {
+		parts = append(parts, "Growth "+displayByteThreshold(l.GrowthBytes)+"/d")
+	}
+	if len(l.Directories) == 1 {
+		parts = append(parts, "1 dir")
+	} else if len(l.Directories) > 1 {
+		parts = append(parts, fmt.Sprintf("%d dirs", len(l.Directories)))
+	}
+	runtimeCount := 0
+	for _, v := range l.Runtime {
+		if v > 0 {
+			runtimeCount++
+		}
+	}
+	if runtimeCount == 1 {
+		parts = append(parts, "1 runtime limit")
+	} else if runtimeCount > 1 {
+		parts = append(parts, fmt.Sprintf("%d runtime limits", runtimeCount))
+	}
+	if len(parts) == 0 {
+		return "No limits configured"
+	}
+	return strings.Join(parts, " · ")
+}
 
 templ resourcesPage(data resourcesOverview, csrf string) {
 	@Layout("Resources", "Resources", csrf, resourcesContent(data, csrf))
@@ -159,76 +212,79 @@ templ resourceDiskSpace(disks []resourceDiskView, hasBackups bool) {
 }
 
 templ resourceAlertSettings(data resourcesOverview, csrf string) {
-	<section class="panel detail-panel resource-panel" id="alerts">
-		<div class="panel-heading">
-			<div>
+	<details class="panel detail-panel resource-panel disclosure-panel" id="alerts" open?={ data.alertsSaved }>
+		<summary class="disclosure-summary">
+			<span class="disclosure-title">Alert thresholds</span>
+			<span class="disclosure-status">{ hostAlertSummary(data.hostPolicy, data.diskPolicy, data.hasBackups) }</span>
+		</summary>
+		<div class="disclosure-body">
+			<div class="disclosure-intro">
 				<div class="help-heading">
-					<h2>Alert thresholds</h2>
+					<p>Sent via channels enabled for <strong>Resource &amp; disk alerts</strong> in <a class="resource-inline-link" href="/settings">Settings</a>. Set a percentage to 0 to disable it.</p>
 					@sectionHelp("help-resource-alerts", "How do machine and disk alerts work?", "Alerts fire when CPU or memory stays above its threshold for the configured sustained duration, or when disk free space drops below either the percentage or GiB reserve. Choose which channels (Twilio SMS, Telegram) receive Resource & disk alerts in Settings.")
 				</div>
-				<p>Sent via channels enabled for <strong>Resource &amp; disk alerts</strong> in <a class="resource-inline-link" href="/settings">Settings</a>. Set a percentage to 0 to disable it.</p>
 			</div>
-		</div>
-		if data.alertsSaved {
-			<p class="resource-saved" role="status">Alert thresholds saved.</p>
-		}
-		<form method="post" action="/resources/alerts">
-			<input type="hidden" name="csrf_token" value={ csrf }/>
-			<div class="form-grid">
-				<div class="field">
-					<label for="host-cpu-warn">CPU warning (%)</label>
-					<input id="host-cpu-warn" name="cpu_warning_percent" type="number" min="0" max="100" step="any" required value={ strconv.FormatFloat(data.hostPolicy.CPUWarningPercent, 'g', -1, 64) }/>
-				</div>
-				<div class="field">
-					<label for="host-cpu-crit">CPU critical (%)</label>
-					<input id="host-cpu-crit" name="cpu_critical_percent" type="number" min="0" max="100" step="any" required value={ strconv.FormatFloat(data.hostPolicy.CPUCriticalPercent, 'g', -1, 64) }/>
-				</div>
-				<div class="field">
-					<label for="host-mem-warn">Memory warning (%)</label>
-					<input id="host-mem-warn" name="memory_warning_percent" type="number" min="0" max="100" step="any" required value={ strconv.FormatFloat(data.hostPolicy.MemoryWarningPercent, 'g', -1, 64) }/>
-				</div>
-				<div class="field">
-					<label for="host-mem-crit">Memory critical (%)</label>
-					<input id="host-mem-crit" name="memory_critical_percent" type="number" min="0" max="100" step="any" required value={ strconv.FormatFloat(data.hostPolicy.MemoryCriticalPercent, 'g', -1, 64) }/>
-				</div>
-				<div class="field field-wide">
-					<label for="host-sustained">Sustained duration (minutes)</label>
-					<input id="host-sustained" name="sustained_minutes" type="number" min="1" max="60" required value={ strconv.Itoa(data.hostPolicy.SustainedMinutes) }/>
-					<span class="field-help">Consecutive 1-minute samples above the CPU or memory threshold required before sending an alert.</span>
-				</div>
-			</div>
-			if data.hasBackups {
-				<div class="resource-alert-divider">
-					<h3>Disk space thresholds</h3>
-					<p class="field-help">Shared with <a class="resource-inline-link" href="/backups#disk-space">Backups</a>. Falling below either the percentage or GiB free-space reserve triggers an alert.</p>
-				</div>
+			if data.alertsSaved {
+				<p class="resource-saved" role="status">Alert thresholds saved.</p>
+			}
+			<form method="post" action="/resources/alerts">
+				<input type="hidden" name="csrf_token" value={ csrf }/>
 				<div class="form-grid">
 					<div class="field">
-						<label for="res-disk-wp">Disk warning free (%)</label>
-						<input id="res-disk-wp" name="disk_warning_percent" type="number" min="0" max="95" required value={ strconv.FormatInt(data.diskPolicy.WarningPercent, 10) }/>
+						<label for="host-cpu-warn">CPU warning (%)</label>
+						<input id="host-cpu-warn" name="cpu_warning_percent" type="number" min="0" max="100" step="any" required value={ strconv.FormatFloat(data.hostPolicy.CPUWarningPercent, 'g', -1, 64) }/>
 					</div>
 					<div class="field">
-						<label for="res-disk-wb">Disk warning free (GiB)</label>
-						<input id="res-disk-wb" name="disk_warning_gib" type="number" min="0" required value={ strconv.FormatInt(data.diskPolicy.WarningBytes/backup.GiB, 10) }/>
+						<label for="host-cpu-crit">CPU critical (%)</label>
+						<input id="host-cpu-crit" name="cpu_critical_percent" type="number" min="0" max="100" step="any" required value={ strconv.FormatFloat(data.hostPolicy.CPUCriticalPercent, 'g', -1, 64) }/>
 					</div>
 					<div class="field">
-						<label for="res-disk-cp">Disk critical free (%)</label>
-						<input id="res-disk-cp" name="disk_critical_percent" type="number" min="0" max="95" required value={ strconv.FormatInt(data.diskPolicy.CriticalPercent, 10) }/>
+						<label for="host-mem-warn">Memory warning (%)</label>
+						<input id="host-mem-warn" name="memory_warning_percent" type="number" min="0" max="100" step="any" required value={ strconv.FormatFloat(data.hostPolicy.MemoryWarningPercent, 'g', -1, 64) }/>
 					</div>
 					<div class="field">
-						<label for="res-disk-cb">Disk critical free (GiB)</label>
-						<input id="res-disk-cb" name="disk_critical_gib" type="number" min="0" required value={ strconv.FormatInt(data.diskPolicy.CriticalBytes/backup.GiB, 10) }/>
+						<label for="host-mem-crit">Memory critical (%)</label>
+						<input id="host-mem-crit" name="memory_critical_percent" type="number" min="0" max="100" step="any" required value={ strconv.FormatFloat(data.hostPolicy.MemoryCriticalPercent, 'g', -1, 64) }/>
 					</div>
 					<div class="field field-wide">
-						<label for="res-disk-paths">Additional disk paths to monitor</label>
-						<textarea id="res-disk-paths" name="disk_paths" rows="2">{ strings.Join(data.diskPolicy.Paths, "\n") }</textarea>
-						<span class="field-help">One absolute path per line, visible from Nori.</span>
+						<label for="host-sustained">Sustained duration (minutes)</label>
+						<input id="host-sustained" name="sustained_minutes" type="number" min="1" max="60" required value={ strconv.Itoa(data.hostPolicy.SustainedMinutes) }/>
+						<span class="field-help">Consecutive 1-minute samples above threshold before alerting.</span>
 					</div>
 				</div>
-			}
-			<div class="resource-save"><button type="submit" class="button button-primary">Save alert thresholds</button></div>
-		</form>
-	</section>
+				if data.hasBackups {
+					<div class="resource-alert-divider">
+						<h3>Disk space thresholds</h3>
+						<p class="field-help">Shared with <a class="resource-inline-link" href="/backups#disk-space">Backups</a>. Falling below either reserve triggers an alert; critical defers backup writes.</p>
+					</div>
+					<div class="form-grid">
+						<div class="field">
+							<label for="res-disk-wp">Disk warning free (%)</label>
+							<input id="res-disk-wp" name="disk_warning_percent" type="number" min="0" max="95" required value={ strconv.FormatInt(data.diskPolicy.WarningPercent, 10) }/>
+						</div>
+						<div class="field">
+							<label for="res-disk-wb">Disk warning free (GiB)</label>
+							<input id="res-disk-wb" name="disk_warning_gib" type="number" min="0" required value={ strconv.FormatInt(data.diskPolicy.WarningBytes/backup.GiB, 10) }/>
+						</div>
+						<div class="field">
+							<label for="res-disk-cp">Disk critical free (%)</label>
+							<input id="res-disk-cp" name="disk_critical_percent" type="number" min="0" max="95" required value={ strconv.FormatInt(data.diskPolicy.CriticalPercent, 10) }/>
+						</div>
+						<div class="field">
+							<label for="res-disk-cb">Disk critical free (GiB)</label>
+							<input id="res-disk-cb" name="disk_critical_gib" type="number" min="0" required value={ strconv.FormatInt(data.diskPolicy.CriticalBytes/backup.GiB, 10) }/>
+						</div>
+						<div class="field field-wide">
+							<label for="res-disk-paths">Additional disk paths to monitor</label>
+							<textarea id="res-disk-paths" name="disk_paths" rows="2">{ strings.Join(data.diskPolicy.Paths, "\n") }</textarea>
+							<span class="field-help">One absolute path per line, visible from Nori.</span>
+						</div>
+					</div>
+				}
+				<div class="resource-save"><button type="submit" class="button button-primary">Save alert thresholds</button></div>
+			</form>
+		</div>
+	</details>
 }
 
 templ storageSummary(values map[string]resourceValue) {
@@ -387,40 +443,43 @@ templ serviceResourcesContent(data serviceResourceData, csrf string) {
 	if len(data.logical.rows) > 0 {
 		@resourceRankings(data.logical, "Database and largest-table sizes are shown separately from physical storage.", "")
 	}
-	<section class="panel detail-panel resource-panel" id="thresholds">
-		<div class="panel-heading">
-			<div>
+	<details class="panel detail-panel resource-panel disclosure-panel" id="thresholds" open?={ data.saved }>
+		<summary class="disclosure-summary">
+			<span class="disclosure-title">Resource settings</span>
+			<span class="disclosure-status">{ serviceLimitsSummary(data.limits) }</span>
+		</summary>
+		<div class="disclosure-body">
+			<div class="disclosure-intro">
 				<div class="help-heading">
-					<h2>Resource settings</h2>
+					<p>Thresholds notify configured channels. Set a threshold to zero to disable it.</p>
 					@sectionHelp("help-resource-settings", "How do I set a storage alert?", "Enter a usage limit such as 10 GiB to monitor the service’s tracked storage. For growth, enter the increase per day that should trigger an alert. Configure an administrator notification channel in Settings, then save the thresholds here.")
 				</div>
-				<p>Thresholds notify the configured administrator channels. Set a threshold to zero to disable it.</p>
 			</div>
-		</div>
-		if data.saved {
-			<p class="resource-saved" role="status">Resource settings saved.</p>
-		}
-		<form method="post" action={ templ.SafeURL(serviceResourcesURL(data.svc.Name)) }>
-			<input type="hidden" name="csrf_token" value={ csrf }/>
-			<div class="form-grid">
-				<div class="field"><label for="resource-usage">Usage threshold</label><input id="resource-usage" name="usage_bytes" required value={ displayByteThreshold(data.limits.UsageBytes) }/><span class="field-help">Enter a storage size, for example 512 MiB or 1.5 GiB.</span></div>
-				<div class="field"><label for="resource-growth">Growth threshold (per day)</label><input id="resource-growth" name="growth_bytes" required value={ displayByteThreshold(data.limits.GrowthBytes) }/><span class="field-help">Daily growth rate must reach the threshold in each of two consecutive 12-hour periods.</span></div>
-				<div class="field field-wide"><label for="resource-dirs">Monitored host directories</label><textarea name="directories" id="resource-dirs" rows="3">{ strings.Join(data.limits.Directories, "\n") }</textarea><span class="field-help">One absolute path per line. Directory sizes appear in storage sources.</span></div>
-				if data.svc.DeploymentMode == store.DeploymentModePostgres {
-					<label class="field-wide"><input class="resource-check" type="checkbox" name="postgres_details" value="1" checked?={ data.limits.PostgresDetails }/> Collect PostgreSQL database and largest-table sizes</label>
-				}
-			</div>
-			<details class="resource-runtime-limits">
-				<summary>Runtime usage thresholds</summary>
+			if data.saved {
+				<p class="resource-saved" role="status">Resource settings saved.</p>
+			}
+			<form method="post" action={ templ.SafeURL(serviceResourcesURL(data.svc.Name)) }>
+				<input type="hidden" name="csrf_token" value={ csrf }/>
 				<div class="form-grid">
-					for _, metric := range runtimeMetrics {
-						if metric.key != "limit" {
-							<div class="field"><label for={ "threshold_" + metric.key }>{ metric.label } ({ runtimeUnit(metric.key) })</label><input id={ "threshold_" + metric.key } name={ "threshold_" + metric.key } type="number" min="0" step="any" value={ strconv.FormatFloat(data.limits.Runtime[metric.key], 'g', -1, 64) }/></div>
-						}
+					<div class="field"><label for="resource-usage">Usage threshold</label><input id="resource-usage" name="usage_bytes" required value={ displayByteThreshold(data.limits.UsageBytes) }/><span class="field-help">Example: 512 MiB or 1.5 GiB.</span></div>
+					<div class="field"><label for="resource-growth">Growth threshold (per day)</label><input id="resource-growth" name="growth_bytes" required value={ displayByteThreshold(data.limits.GrowthBytes) }/><span class="field-help">Sustained across two consecutive 12-hour periods.</span></div>
+					<div class="field field-wide"><label for="resource-dirs">Monitored host directories</label><textarea name="directories" id="resource-dirs" rows="2">{ strings.Join(data.limits.Directories, "\n") }</textarea><span class="field-help">One absolute path per line.</span></div>
+					if data.svc.DeploymentMode == store.DeploymentModePostgres {
+						<label class="field-wide inline-check"><input class="resource-check" type="checkbox" name="postgres_details" value="1" checked?={ data.limits.PostgresDetails }/> <span>Collect PostgreSQL database and largest-table sizes</span></label>
 					}
 				</div>
-			</details>
-			<div class="resource-save"><button type="submit" class="button button-primary">Save resource settings</button></div>
-		</form>
-	</section>
+				<details class="resource-runtime-limits">
+					<summary>Runtime usage thresholds</summary>
+					<div class="form-grid">
+						for _, metric := range runtimeMetrics {
+							if metric.key != "limit" {
+								<div class="field"><label for={ "threshold_" + metric.key }>{ metric.label } ({ runtimeUnit(metric.key) })</label><input id={ "threshold_" + metric.key } name={ "threshold_" + metric.key } type="number" min="0" step="any" value={ strconv.FormatFloat(data.limits.Runtime[metric.key], 'g', -1, 64) }/></div>
+							}
+						}
+					</div>
+				</details>
+				<div class="resource-save"><button type="submit" class="button button-primary">Save resource settings</button></div>
+			</form>
+		</div>
+	</details>
 }

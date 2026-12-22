@@ -90,10 +90,13 @@ func TestTerminalPageShowsUnavailableState(t *testing.T) {
 	if rr.Code != http.StatusOK {
 		t.Fatalf("status = %d", rr.Code)
 	}
-	for _, want := range []string{"Terminal unavailable", "tmux is not installed", "Persistent workspace"} {
+	for _, want := range []string{"Terminal unavailable", "tmux is not installed", "Persistent workspace", "terminal-toolbar", "terminal-priv-badge"} {
 		if !strings.Contains(rr.Body.String(), want) {
 			t.Errorf("page missing %q", want)
 		}
+	}
+	if strings.Contains(rr.Body.String(), `class="terminal-warning"`) {
+		t.Errorf("terminal page should replace bulky .terminal-warning banner with compact badge")
 	}
 }
 

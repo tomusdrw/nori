@@ -416,3 +416,62 @@ func backupTestRequest(srv *Server, cookies []*http.Cookie, method, path, conten
 	srv.ServeHTTP(rr, req)
 	return rr
 }
+
+func TestBackupsPageDeduplicatesDiskThresholdsAndSummarizesS3(t *testing.T) {
+	ctx := context.Background()
+	t.Setenv("NORI_BACKUP_DIR", "")
+	t.Setenv("NORI_BACKUP_RECIPIENT", "")
+	path := filepath.Join(t.TempDir(), "nori.db")
+	key := make([]byte, 32)
+	st, err := store.Open(path, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	hash, _ := auth.HashPassword("test")
+	a, _ := auth.New(hash, key)
+	manager, err := backup.New(ctx, st, nil, nil, path, "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := NewServer(st, nil, nil, nil, a, Channels{})
+	srv.SetBackups(manager)
+	cookies := loginCookies(t, srv)
+
+	page := getAuthed(t, srv, cookies, "/backups")
+	if !strings.Contains(page, `href="/resources#alerts"`) {
+		t.Fatalf("backups page should link to /resources#alerts for disk thresholds")
+	}
+	if strings.Contains(page, `action="/backups/disks"`) {
+		t.Fatalf("backups page should not render duplicate disk threshold form")
+	}
+	if !strings.Contains(page, `<details class="panel settings-panel disclosure-panel" id="s3-storage">`) {
+		t.Fatalf("S3 storage should be collapsed by default when unsaved/no error")
+	}
+	if !strings.Contains(page, "Not configured") {
+		t.Fatalf("S3 summary should show Not configured")
+	}
+
+	savedPage := getAuthed(t, srv, cookies, "/backups?s3_saved=1")
+	if !strings.Contains(savedPage, `<details class="panel settings-panel disclosure-panel" id="s3-storage" open>`) {
+		t.Fatalf("S3 storage should open automatically on ?s3_saved=1")
+	}
+
+	// Backend POST /backups/disks stays functional for backward compatibility.
+	csrf := csrfFromBody(page)
+	diskForm := url.Values{
+		"csrf_token":       {csrf},
+		"warning_percent":  {"20"},
+		"warning_gib":      {"10"},
+		"critical_percent": {"8"},
+		"critical_gib":     {"2"},
+	}
+	rr := backupTestRequest(srv, cookies, http.MethodPost, "/backups/disks", "application/x-www-form-urlencoded", strings.NewReader(diskForm.Encode()))
+	if rr.Code != http.StatusSeeOther {
+		t.Fatalf("POST /backups/disks status = %d, want 303", rr.Code)
+	}
+	pol, err := manager.DiskPolicy(ctx)
+	if err != nil || pol.WarningPercent != 20 || pol.CriticalPercent != 8 {
+		t.Fatalf("disk policy not persisted via POST /backups/disks: %+v %v", pol, err)
+	}
+}

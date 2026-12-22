@@ -275,3 +275,19 @@ func TestResourceOverviewMachineChartsAndDisks(t *testing.T) {
 		t.Fatalf("expected 2 line segments and 1 closed area polygon across gap, line=%s area=%s", chart.linePath, chart.areaPath)
 	}
 }
+
+func TestResourcesAlertsDisclosureOpensWhenSaved(t *testing.T) {
+	srv, _ := mcpSettingsServer(t)
+	cookies := loginCookies(t, srv)
+	page := getAuthed(t, srv, cookies, "/resources")
+	if !strings.Contains(page, `<details class="panel detail-panel resource-panel disclosure-panel" id="alerts">`) {
+		t.Fatalf("alerts section should render as a closed disclosure by default")
+	}
+	if !strings.Contains(page, "CPU ") || !strings.Contains(page, "RAM ") {
+		t.Fatalf("alerts disclosure summary should show active CPU/RAM thresholds")
+	}
+	saved := getAuthed(t, srv, cookies, "/resources?saved=alerts")
+	if !strings.Contains(saved, `<details class="panel detail-panel resource-panel disclosure-panel" id="alerts" open>`) {
+		t.Fatalf("alerts disclosure should open automatically on ?saved=alerts")
+	}
+}

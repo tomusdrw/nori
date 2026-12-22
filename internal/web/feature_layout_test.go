@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"io"
 	"io/fs"
 	"net/http"
 	"net/http/httptest"
@@ -118,6 +119,11 @@ func TestFeatureLayouts(t *testing.T) {
 			const matrix = document.querySelector('.notify-matrix-wrap');
 			checkLayout(matrix.scrollWidth <= matrix.clientWidth + 1, 'notification controls fit');
 		`},
+		{"terminal", "Terminal", TerminalPage("csrf", ""), `
+			checkLayout(!document.querySelector('.terminal-warning'), 'no bulky terminal warning banner');
+			const host = document.querySelector('.terminal-host');
+			checkLayout(host && rect(host).width > 0 && rect(host).top < 260, 'terminal host starts near top');
+		`},
 		{"failed-deployment", "Services", DeploymentPage(deploymentProgressView{
 			ID: 184, ServiceName: rollback.ServiceName, Status: store.DeployFailed, Elapsed: "1m12s", Rollback: rollback, Log: "Candidate failed",
 		}, "csrf"), `
@@ -149,6 +155,57 @@ func TestFeatureLayouts(t *testing.T) {
 				checkLayout(table.scrollWidth <= table.clientWidth + 1, 'service table overflow');
 			}
 		`},
+		{"service-new", "Services", ServiceFormPage(ServiceFormData{
+			Policy: "manual", DeploymentMode: string(store.DeploymentModeCustom),
+			TemplateConfigMode: "structured", TemplateForm: defaultTemplateFormData(),
+			PublishPoolEnabled: true, PublishPoolRange: "18000–18049", PublishRequireAuth: true,
+		}, "csrf", false, "/services", ""), `
+			const mode = document.querySelector('[data-deployment-mode]');
+			const policy = document.querySelector('[data-policy-select]');
+			const cron = document.querySelector('[data-cron-field]');
+			checkLayout(cron && cron.hidden, 'cron hidden when manual');
+			policy.value = 'immediate';
+			policy.dispatchEvent(new Event('change'));
+			checkLayout(cron.hidden, 'cron hidden when immediate');
+			policy.value = 'scheduled';
+			policy.dispatchEvent(new Event('change'));
+			checkLayout(!cron.hidden && !cron.querySelector('input').disabled, 'cron visible when scheduled');
+			mode.value = 'manual_script';
+			mode.dispatchEvent(new Event('change'));
+			checkLayout(cron.hidden, 'cron hidden for manual_script');
+			mode.value = 'single_container';
+			mode.dispatchEvent(new Event('change'));
+			const portInput = document.querySelector('[name="tpl_internal_port"]');
+			const pgFields = document.querySelector('[data-postgres-fields]');
+			const rawJson = document.querySelector('[data-template-raw-json]');
+			checkLayout(portInput && !portInput.disabled && pgFields && pgFields.hidden, 'single_container shows app fields without postgres');
+			checkLayout(rawJson && rawJson.value.includes('"version": 1'), 'switching to single_container populates raw json');
+			portInput.value = '8080';
+			portInput.dispatchEvent(new Event('input', { bubbles: true }));
+			checkLayout(rawJson && rawJson.value.includes('"internal_port": 8080'), 'structured input syncs raw json');
+			mode.value = 'postgres';
+			mode.dispatchEvent(new Event('change'));
+			checkLayout(!pgFields.hidden && !document.querySelector('[name="tpl_pg_image"]').disabled, 'postgres shows db fields');
+			checkLayout(rawJson.value.includes('"postgres"'), 'switching to postgres syncs postgres block into raw json');
+			// Editing raw JSON to remove volumes and set out-of-range port must clear old volumes on blur and not block submission via closed-disclosure structured constraints.
+			const volInput = document.querySelector('[name="tpl_volumes"]');
+			volInput.value = 'data:/var/lib/app';
+			volInput.dispatchEvent(new Event('input', { bubbles: true }));
+			rawJson.value = '{"version":1,"internal_port":9000,"restart_policy":"always","health":{"command":"true","timeout_seconds":10},"proxy":{"network":"p","domain":"a.example","port":70000}}';
+			rawJson.dispatchEvent(new Event('input', { bubbles: true }));
+			checkLayout(document.querySelector('[data-template-config-mode]').value === 'json', 'raw json edit switches mode to json');
+			rawJson.dispatchEvent(new Event('blur'));
+			checkLayout(volInput.value === '', 'raw json omitting volumes clears structured volumes');
+			const proxyPort = document.querySelector('[name="tpl_proxy_port"]');
+			checkLayout(proxyPort.checkValidity(), 'json mode does not let structured min/max block raw json submit');
+			// Triggering invalid on a field inside a closed disclosure opens the disclosure.
+			const iconInput = document.querySelector('[name="icon_url"]');
+			const orgDetails = iconInput.closest('details');
+			orgDetails.open = false;
+			iconInput.value = 'not-a-url';
+			iconInput.checkValidity();
+			checkLayout(orgDetails.open, 'invalid event opens closed ancestor disclosure');
+		`},
 		{"services", "Services", layoutDashboard(), `
 			const updateCard = document.querySelector('.service-card');
 			const version = rect(updateCard.querySelector('.version-summary'));
@@ -157,7 +214,8 @@ func TestFeatureLayouts(t *testing.T) {
 			checkLayout(version.left >= avatar.right && version.top === avatar.top && card.right - version.right < 20, 'image digests at top right');
 			checkLayout(updateCard.querySelector('button').innerText === 'update', 'lowercase update action');
 			checkLayout(updateCard.querySelector('.service-detail-link').innerText === 'details', 'lowercase details link');
-			checkLayout(updateCard.querySelector('.log-preview-heading a').innerText === 'open full logs', 'lowercase logs link');
+			checkLayout(updateCard.querySelector('.service-logs-link') && updateCard.querySelector('.service-logs-link').innerText === 'logs', 'lowercase logs link');
+			checkLayout(!updateCard.querySelector('.dashboard-log-preview'), 'no inline log box on dashboard');
 			const totals = [...document.querySelectorAll('.dashboard-summary dd')].map(item => item.textContent);
 			checkLayout(totals.join('|') === '4|2|1', 'live service totals');
 			const name = document.querySelectorAll('.service-name')[1];
@@ -176,11 +234,14 @@ func TestFeatureLayouts(t *testing.T) {
 			checkLayout([...new FormData(form).keys()].join('|') === 'csrf_token|identity|archive', 'streaming upload field order');
 			const panel = document.querySelector('.backup-history');
 			const heading = panel.querySelector('h2');
-			const check = document.querySelector('[name=read_only]');
 			checkLayout(rect(heading).left - rect(panel).left >= 16, 'heading inset');
-			checkLayout(rect(check).width <= 24 && rect(check).height <= 24, 'checkbox size');
 			const disk = document.querySelector('#disk-space'), s3 = document.querySelector('#s3-storage');
-			checkLayout(rect(s3).top - rect(disk).bottom >= 12 || rect(s3).left - rect(disk).right >= 12, 'panel gap');
+			checkLayout(rect(s3).top - rect(disk).bottom >= 12, 'vertical panel gap');
+			checkLayout(s3.tagName === 'DETAILS' && !s3.open, 's3 collapsed by default');
+			s3.open = true;
+			const check = document.querySelector('[name=read_only]');
+			checkLayout(rect(check).width > 0 && rect(check).width <= 24 && rect(check).height <= 24, 'checkbox size');
+			checkLayout(document.documentElement.scrollWidth <= document.documentElement.clientWidth, 's3 open overflow');
 		`},
 		{"resources", "Resources", layoutResources(), `
 			const charts = [...document.querySelectorAll('.overview-chart')];
@@ -214,6 +275,10 @@ func TestFeatureLayouts(t *testing.T) {
 				}
 				tabs[0].click();
 			}
+			const alerts = document.querySelector('#alerts');
+			checkLayout(alerts && alerts.tagName === 'DETAILS' && !alerts.open, 'alerts disclosure collapsed');
+			alerts.open = true;
+			checkLayout(document.documentElement.scrollWidth <= document.documentElement.clientWidth, 'alerts open overflow');
 		`},
 	} {
 		var buf bytes.Buffer
@@ -227,7 +292,7 @@ func TestFeatureLayouts(t *testing.T) {
 			checkLayout(links.every(a => rect(a).width > 0 && rect(a).right <= document.documentElement.clientWidth), 'visible navigation');
 			const active = links.filter(a => a.hasAttribute('aria-current'));
 			checkLayout(active.length === 1 && active[0].textContent === ` + fmt.Sprintf("%q", page.section) + `, 'current section');
-			const tips = [...document.querySelectorAll('button.help-trigger')].filter(tip => !tip.closest('[hidden]'));
+			const tips = [...document.querySelectorAll('button.help-trigger')].filter(tip => !tip.closest('[hidden]') && !tip.closest('details:not([open])'));
 			if (` + fmt.Sprint(page.name == "services" || page.name == "backups" || page.name == "resources") + `) checkLayout(tips.length > 0, 'section help available');
 			for (const tip of tips) {
 				tip.scrollIntoView({block:'center'});
@@ -267,5 +332,44 @@ func TestFeatureLayouts(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestDisclosureHashOpensDetails(t *testing.T) {
+	browser := layoutTestBrowser(t)
+	static, err := fs.Sub(staticFS, "static")
+	if err != nil {
+		t.Fatal(err)
+	}
+	content := templ.ComponentFunc(func(_ context.Context, w io.Writer) error {
+		_, err := io.WriteString(w, `<details id="target-section" class="panel disclosure-panel"><summary class="disclosure-summary"><span class="disclosure-title">Section</span><span class="disclosure-status">Off</span></summary><div class="disclosure-body"><p>Body</p></div></details>`)
+		return err
+	})
+	var buf bytes.Buffer
+	if err := Layout("Test", "Settings", "csrf", content).Render(context.Background(), &buf); err != nil {
+		t.Fatal(err)
+	}
+	probe := `<script>window.addEventListener('load',()=>{const errors=[];const check=(ok,msg)=>{if(!ok)errors.push(msg)};const d=document.getElementById('target-section');check(Boolean(d && d.open),'hash opens disclosure');check(document.documentElement.scrollWidth<=document.documentElement.clientWidth,'page overflow');parent.document.body.dataset.layout=errors.join(',')||'ok';})</script>`
+	html := strings.Replace(buf.String(), "</body>", probe+"</body>", 1)
+	mux := http.NewServeMux()
+	mux.Handle("/static/", http.StripPrefix("/static/", http.FileServer(http.FS(static))))
+	mux.HandleFunc("/view", func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, html) })
+	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprintf(w, `<iframe width="%s" height="900" src="/view?%s#target-section"></iframe>`, url.QueryEscape(r.URL.RawQuery), url.QueryEscape(r.URL.RawQuery))
+	})
+	server := httptest.NewServer(mux)
+	t.Cleanup(server.Close)
+	for _, width := range []int{1280, 320} {
+		t.Run(fmt.Sprintf("width-%d", width), func(t *testing.T) {
+			dom, err := exec.Command(browser, "--headless=new", "--no-sandbox", "--disable-gpu", "--user-data-dir="+t.TempDir(), "--dump-dom", "--window-size=1366,1000", fmt.Sprintf("%s/?%d", server.URL, width)).Output()
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, result, _ := strings.Cut(string(dom), `data-layout="`)
+			result, _, _ = strings.Cut(result, `"`)
+			if result != "ok" {
+				t.Fatalf("disclosure probe: %q", result)
+			}
+		})
 	}
 }

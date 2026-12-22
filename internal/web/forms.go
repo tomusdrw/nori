@@ -1,8 +1,10 @@
 package web
 
 import (
+	"fmt"
 	"net/url"
 	"strconv"
+	"strings"
 
 	"nori/internal/notify"
 )
@@ -51,24 +53,27 @@ func parseRoutingForm(channels Channels, form url.Values) notify.Routing {
 }
 
 type ServiceFormData struct {
-	Description      string
-	IconURL          string
-	Group            string
-	GroupSuggestions []string
-	Name             string
-	WatchedImage     string
-	Policy           string
-	CronExpr         string
-	DeployScript     string
-	EnvFile          string
-	HealthURL        string
-	ConfigVersion    int64
-	ReloadURL        string
-	IsSelf           bool
-	ManualScript     bool
-	DeploymentMode   string
-	TemplateConfig   string
-	TemplatePreview  string
+	Description        string
+	IconURL            string
+	Group              string
+	GroupSuggestions   []string
+	Name               string
+	WatchedImage       string
+	Policy             string
+	CronExpr           string
+	DeployScript       string
+	EnvFile            string
+	HealthURL          string
+	ConfigVersion      int64
+	ReloadURL          string
+	IsSelf             bool
+	ManualScript       bool
+	DeploymentMode     string
+	TemplateConfig     string
+	TemplateConfigMode string
+	TemplateForm       TemplateFormData
+	TemplateError      string
+	TemplatePreview    string
 
 	PublishEnabled       bool
 	PublishContainerPort int
@@ -78,6 +83,56 @@ type ServiceFormData struct {
 	PublishPoolRange     string
 	PublishNetwork       string
 	PublishStatus        string
+}
+
+func (f ServiceFormData) HasOrganization() bool {
+	return strings.TrimSpace(f.Group) != "" || strings.TrimSpace(f.IconURL) != "" || strings.TrimSpace(f.Description) != ""
+}
+
+func (f ServiceFormData) OrganizationSummary() string {
+	group := strings.TrimSpace(f.Group)
+	if group == "" {
+		group = "Ungrouped"
+	}
+	var extra []string
+	if strings.TrimSpace(f.IconURL) != "" {
+		extra = append(extra, "icon")
+	}
+	if strings.TrimSpace(f.Description) != "" {
+		extra = append(extra, "description")
+	}
+	if len(extra) == 0 {
+		return group
+	}
+	return group + " · " + strings.Join(extra, ", ")
+}
+
+func (f ServiceFormData) HasNetworkingOrHealth() bool {
+	if f.IsSelf {
+		return strings.TrimSpace(f.HealthURL) != ""
+	}
+	return f.PublishEnabled || strings.TrimSpace(f.HealthURL) != ""
+}
+
+func (f ServiceFormData) NetworkingSummary() string {
+	var parts []string
+	if !f.IsSelf && f.PublishEnabled {
+		if f.PublishPort > 0 {
+			parts = append(parts, fmt.Sprintf("Port :%d", f.PublishPort))
+		} else {
+			parts = append(parts, "Published HTTP")
+		}
+		if f.PublishRequireAuth {
+			parts = append(parts, "auth")
+		}
+	}
+	if strings.TrimSpace(f.HealthURL) != "" {
+		parts = append(parts, "Health probe")
+	}
+	if len(parts) == 0 {
+		return "Not configured"
+	}
+	return strings.Join(parts, " · ")
 }
 
 type ServiceDetailData struct {
