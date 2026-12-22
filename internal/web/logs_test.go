@@ -56,11 +56,11 @@ func TestJSONLogsInDashboardAndStream(t *testing.T) {
 		t.Fatalf("preview = %q, want %q", preview, formatted)
 	}
 	page := httptest.NewRecorder()
-	if err := Page(dashboardView{Count: 1, Groups: []dashboardGroup{{Services: []ServiceView{{Name: "app", RecentLogs: preview}}}}}, "").Render(context.Background(), page); err != nil {
+	if err := containerLogsFragment("app", []string{"app-web"}, "app-web", preview).Render(context.Background(), page); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(page.Body.String(), html.EscapeString(formatted)) {
-		t.Fatalf("dashboard missing escaped formatted logs: %s", page.Body.String())
+		t.Fatalf("container logs fragment missing escaped formatted logs: %s", page.Body.String())
 	}
 	router := chi.NewRouter()
 	router.Get("/services/{name}/logs/stream", srv.handleLogsStream)

@@ -152,7 +152,8 @@ func TestFeatureLayouts(t *testing.T) {
 			checkLayout(version.left >= avatar.right && version.top === avatar.top && card.right - version.right < 20, 'image digests at top right');
 			checkLayout(updateCard.querySelector('button').innerText === 'update', 'lowercase update action');
 			checkLayout(updateCard.querySelector('.service-detail-link').innerText === 'details', 'lowercase details link');
-			checkLayout(updateCard.querySelector('.log-preview-heading a').innerText === 'open full logs', 'lowercase logs link');
+			checkLayout(updateCard.querySelector('.service-logs-link') && updateCard.querySelector('.service-logs-link').innerText === 'logs', 'lowercase logs link');
+			checkLayout(!updateCard.querySelector('.dashboard-log-preview'), 'no inline log box on dashboard');
 			const totals = [...document.querySelectorAll('.dashboard-summary dd')].map(item => item.textContent);
 			checkLayout(totals.join('|') === '4|2|1', 'live service totals');
 			const name = document.querySelectorAll('.service-name')[1];

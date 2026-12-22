@@ -55,10 +55,13 @@ func TestDashboard_RendersServiceWithUpdate(t *testing.T) {
 		t.Fatalf("status = %d body=%s", rr.Code, rr.Body.String())
 	}
 	body := rr.Body.String()
-	for _, want := range []string{"blog", "running", "update available", ">Update<", "Running for", "Last deploy", "Recent logs", "listening on :8080", "Open full logs"} {
+	for _, want := range []string{"blog", "running", "update available", ">Update<", "Running for", "Last deploy", `href="/services/blog#logs"`, ">Logs<"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("body missing %q\n%s", want, body)
 		}
+	}
+	if strings.Contains(body, "dashboard-log-preview") || strings.Contains(body, "listening on :8080") {
+		t.Errorf("dashboard should not render inline log previews\n%s", body)
 	}
 }
 

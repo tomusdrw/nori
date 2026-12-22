@@ -639,7 +639,6 @@ func (s *Server) loadViews(ctx context.Context) ([]ServiceView, error) {
 			LatestVersion:  shortDigest(latest),
 			RunningFor:     runningFor(cs, now),
 			LastDeploy:     lastDeploy,
-			RecentLogs:     s.recentLogs(ctx, cs, 6),
 			Managed:        svc.IsSelf,
 			RollbackActive: svc.RollbackActive,
 			ManualScript:   svc.DeploymentMode == store.DeploymentModeManualScript,
