@@ -206,11 +206,14 @@ func TestFeatureLayouts(t *testing.T) {
 			checkLayout([...new FormData(form).keys()].join('|') === 'csrf_token|identity|archive', 'streaming upload field order');
 			const panel = document.querySelector('.backup-history');
 			const heading = panel.querySelector('h2');
-			const check = document.querySelector('[name=read_only]');
 			checkLayout(rect(heading).left - rect(panel).left >= 16, 'heading inset');
-			checkLayout(rect(check).width <= 24 && rect(check).height <= 24, 'checkbox size');
 			const disk = document.querySelector('#disk-space'), s3 = document.querySelector('#s3-storage');
 			checkLayout(rect(s3).top - rect(disk).bottom >= 12 || rect(s3).left - rect(disk).right >= 12, 'panel gap');
+			checkLayout(s3.tagName === 'DETAILS' && !s3.open, 's3 collapsed by default');
+			s3.open = true;
+			const check = document.querySelector('[name=read_only]');
+			checkLayout(rect(check).width > 0 && rect(check).width <= 24 && rect(check).height <= 24, 'checkbox size');
+			checkLayout(document.documentElement.scrollWidth <= document.documentElement.clientWidth, 's3 open overflow');
 		`},
 		{"resources", "Resources", layoutResources(), `
 			const charts = [...document.querySelectorAll('.overview-chart')];
@@ -244,6 +247,10 @@ func TestFeatureLayouts(t *testing.T) {
 				}
 				tabs[0].click();
 			}
+			const alerts = document.querySelector('#alerts');
+			checkLayout(alerts && alerts.tagName === 'DETAILS' && !alerts.open, 'alerts disclosure collapsed');
+			alerts.open = true;
+			checkLayout(document.documentElement.scrollWidth <= document.documentElement.clientWidth, 'alerts open overflow');
 		`},
 	} {
 		var buf bytes.Buffer

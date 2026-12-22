@@ -1002,6 +1002,12 @@ input[type="checkbox"], input[type="radio"] {
 .disclosure-body {
   border-top: 1px solid var(--border);
 }
+.disclosure-intro {
+  padding: 12px 18px 0;
+  color: var(--text-muted);
+  font-size: 0.8rem;
+}
+.disclosure-intro p { margin: 0; }
 .disclosure-sub {
   border-top: 1px solid var(--border);
 }
