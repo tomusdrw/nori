@@ -135,9 +135,15 @@ func TestFeatureLayouts(t *testing.T) {
 		}, "csrf"), `
 			const actions = document.querySelectorAll('form[action$="/rollback"] button');
 			checkLayout(actions.length === 2 && [...actions].every(b => rect(b).width > 0 && rect(b).right <= document.documentElement.clientWidth), 'rollback controls visible');
+			const rollback = document.querySelector('.detail-heading form[action$="/rollback"] button');
+			const deploy = document.querySelector('.detail-heading form[action$="/deploy"] button');
+			const fontSize = button => parseFloat(getComputedStyle(button).fontSize);
+			checkLayout(rect(rollback).height < rect(deploy).height && fontSize(rollback) < fontSize(deploy), 'smaller rollback action');
+			checkLayout(rect(rollback).right < rect(deploy).left, 'separate deployment actions on one row');
+			checkLayout(rollback.innerText.includes('#183'), 'rollback target visible');
 			let confirmation = '';
 			window.confirm = text => { confirmation = text; return false; };
-			const canceled = !actions[0].form.dispatchEvent(new Event('submit', { cancelable: true }));
+			const canceled = !rollback.form.dispatchEvent(new Event('submit', { cancelable: true }));
 			checkLayout(canceled && confirmation.includes('#183') && confirmation.includes('does not restore databases'), 'confirm target and cancel rollback');
 			for (const table of document.querySelectorAll('.table-wrap')) {
 				checkLayout(table.scrollWidth <= table.clientWidth + 1, 'service table overflow');

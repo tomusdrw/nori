@@ -15,12 +15,12 @@ templ summaryLabel(label, iconClass, path string) {
 	</dt>
 }
 
-templ rollbackButton(action rollbackAction, csrf string, compact bool) {
+templ rollbackButton(action rollbackAction, csrf, buttonClass string, shortLabel bool) {
 	<form method="post" class="inline-form" action={ templ.SafeURL("/services/" + action.ServiceName + "/deployments/" + strconvItoa64(action.ID) + "/rollback") }
 		data-confirm={ action.Confirmation } onsubmit="return confirm(this.dataset.confirm)">
 		<input type="hidden" name="csrf_token" value={ csrf }/>
-		<button class={ "button button-secondary", templ.KV("button-small", compact) } type="submit" aria-label={ "Roll back to deployment #" + strconvItoa64(action.ID) }>
-			if compact {
+		<button class={ "button", buttonClass } type="submit" aria-label={ "Roll back to deployment #" + strconvItoa64(action.ID) }>
+			if shortLabel {
 				Roll back
 			} else {
 				Roll back to #{ strconvItoa64(action.ID) }
@@ -60,7 +60,7 @@ templ serviceDetailContent(data ServiceDetailData, csrf string) {
 		</div>
 		<div class="action-row">
 			if data.Previous.ID != 0 {
-				@rollbackButton(data.Previous, csrf, false)
+				@rollbackButton(data.Previous, csrf, "button-ghost button-small button-rollback", false)
 			}
 			<form method="post" action={ templ.SafeURL("/services/" + data.Service.Name + "/deploy") } class="inline-form">
 				<input type="hidden" name="csrf_token" value={ csrf }/>
@@ -198,7 +198,7 @@ templ serviceDetailContent(data ServiceDetailData, csrf string) {
 							if data.Previous.ID != 0 {
 								<td>
 									if d.Rollback.ID != 0 {
-										@rollbackButton(d.Rollback, csrf, true)
+										@rollbackButton(d.Rollback, csrf, "button-secondary button-small", true)
 									}
 								</td>
 							}
@@ -340,7 +340,7 @@ templ deploymentLog(progress deploymentProgressView, csrf string) {
 				<span>{ progress.Explanation }</span>
 			}
 			if progress.Rollback.ID != 0 {
-				@rollbackButton(progress.Rollback, csrf, false)
+				@rollbackButton(progress.Rollback, csrf, "button-secondary", false)
 			}
 		</div>
 		if progress.Log != "" {
