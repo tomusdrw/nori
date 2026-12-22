@@ -18,12 +18,31 @@ const publishToggle = form?.querySelector('[data-publish-enabled]');
 const publishDetails = form ? [...form.querySelectorAll('[data-publish-detail]')] : [];
 const tplModeInput = form?.querySelector('[data-template-config-mode]');
 const rawJsonArea = form?.querySelector('[data-template-raw-json]');
+const tplFields = form ? [...form.querySelectorAll('[data-tpl-field]')] : [];
 
 function setFieldEnabled(container, visible) {
   if (!container) return;
   container.hidden = !visible;
   for (const control of container.querySelectorAll('input, select, textarea, button')) {
     control.disabled = !visible;
+  }
+}
+
+function setStructuredConstraintsActive(active) {
+  for (const field of tplFields) {
+    for (const attr of ['min', 'max']) {
+      const savedKey = attr === 'min' ? 'savedMin' : 'savedMax';
+      if (!active) {
+        if (field.hasAttribute(attr)) {
+          if (field.dataset[savedKey] === undefined) {
+            field.dataset[savedKey] = field.getAttribute(attr);
+          }
+          field.removeAttribute(attr);
+        }
+      } else if (field.dataset[savedKey] !== undefined) {
+        field.setAttribute(attr, field.dataset[savedKey]);
+      }
+    }
   }
 }
 
@@ -142,28 +161,41 @@ function applyJsonToStructuredFields(raw) {
   if (!cfg || typeof cfg !== 'object' || Array.isArray(cfg)) return;
   const setVal = (name, value) => {
     const el = form.elements.namedItem(name);
-    if (el && value !== undefined && value !== null) el.value = String(value);
+    if (el) el.value = value === undefined || value === null ? '' : String(value);
   };
   const setCheck = (name, value) => {
     const el = form.elements.namedItem(name);
     if (el) el.checked = Boolean(value);
   };
-  if (cfg.internal_port) setVal('tpl_internal_port', cfg.internal_port);
-  if (cfg.restart_policy) setVal('tpl_restart_policy', cfg.restart_policy);
+
+  setVal('tpl_internal_port', cfg.internal_port ?? '');
+  setVal('tpl_restart_policy', cfg.restart_policy || 'unless-stopped');
   setVal('tpl_serving_network', cfg.serving_network ?? '');
-  if (cfg.health) {
+
+  if (cfg.health && typeof cfg.health === 'object') {
     if (cfg.health.command) {
       setVal('tpl_health_kind', 'command');
       setVal('tpl_health_command', cfg.health.command);
+      setVal('tpl_health_url', '');
     } else {
       setVal('tpl_health_kind', 'url');
       setVal('tpl_health_url', cfg.health.url ?? '');
+      setVal('tpl_health_command', '');
     }
-    if (cfg.health.timeout_seconds) setVal('tpl_health_timeout', cfg.health.timeout_seconds);
+    setVal('tpl_health_timeout', cfg.health.timeout_seconds ?? '');
+  } else {
+    setVal('tpl_health_kind', 'url');
+    setVal('tpl_health_url', '');
+    setVal('tpl_health_command', '');
+    setVal('tpl_health_timeout', '');
   }
+
   if (Array.isArray(cfg.volumes)) {
     setVal('tpl_volumes', cfg.volumes.map((v) => `${v.name ?? ''}:${v.target ?? ''}`).join('\n'));
+  } else {
+    setVal('tpl_volumes', '');
   }
+
   if (cfg.proxy && typeof cfg.proxy === 'object') {
     setCheck('tpl_proxy_enabled', true);
     setVal('tpl_proxy_network', cfg.proxy.network ?? '');
@@ -173,15 +205,29 @@ function applyJsonToStructuredFields(raw) {
     setCheck('tpl_proxy_acme_companion', cfg.proxy.acme_companion);
   } else {
     setCheck('tpl_proxy_enabled', false);
+    setVal('tpl_proxy_network', '');
+    setVal('tpl_proxy_domain', '');
+    setVal('tpl_proxy_port', '');
+    setCheck('tpl_proxy_blue_green', false);
+    setCheck('tpl_proxy_acme_companion', false);
   }
+
   if (cfg.postgres && typeof cfg.postgres === 'object') {
     setVal('tpl_pg_image', cfg.postgres.image ?? '');
     setVal('tpl_pg_database', cfg.postgres.database ?? '');
     setVal('tpl_pg_user', cfg.postgres.user ?? '');
     setVal('tpl_pg_password_env', cfg.postgres.password_env ?? '');
     setVal('tpl_pg_connection_url_env', cfg.postgres.connection_url_env ?? '');
-    if (cfg.postgres.ready_timeout_seconds) setVal('tpl_pg_ready_timeout', cfg.postgres.ready_timeout_seconds);
+    setVal('tpl_pg_ready_timeout', cfg.postgres.ready_timeout_seconds ?? '');
+  } else {
+    setVal('tpl_pg_image', '');
+    setVal('tpl_pg_database', '');
+    setVal('tpl_pg_user', '');
+    setVal('tpl_pg_password_env', '');
+    setVal('tpl_pg_connection_url_env', '');
+    setVal('tpl_pg_ready_timeout', '');
   }
+
   syncHealthKind();
   syncProxy();
 }
@@ -189,11 +235,12 @@ function applyJsonToStructuredFields(raw) {
 function syncStructuredToJson() {
   if (!rawJsonArea || !tplModeInput) return;
   tplModeInput.value = 'structured';
+  setStructuredConstraintsActive(true);
   const cfg = serializeTemplateFields();
   if (cfg) rawJsonArea.value = JSON.stringify(cfg, null, 2);
 }
 
-function syncMode() {
+function syncMode(userChanged = false) {
   if (!form) return;
   if (mode) {
     for (const panel of form.querySelectorAll('[data-deployment-mode-panel]')) {
@@ -219,9 +266,24 @@ function syncMode() {
   syncHealthKind();
   syncProxy();
   syncPublish();
+  if (isTemplateMode()) {
+    const inJsonMode = tplModeInput?.value === 'json';
+    setStructuredConstraintsActive(!inJsonMode);
+    if (!inJsonMode && (userChanged || !rawJsonArea?.value.trim())) {
+      syncStructuredToJson();
+    }
+  }
 }
 
-mode?.addEventListener('change', syncMode);
+form?.addEventListener('invalid', (event) => {
+  let node = event.target instanceof Element ? event.target.parentElement : null;
+  while (node) {
+    if (node.tagName === 'DETAILS') node.open = true;
+    node = node.parentElement;
+  }
+}, true);
+
+mode?.addEventListener('change', () => syncMode(true));
 policySelect?.addEventListener('change', syncPolicy);
 healthKind?.addEventListener('change', () => {
   syncHealthKind();
@@ -233,16 +295,17 @@ proxyToggle?.addEventListener('change', () => {
 });
 publishToggle?.addEventListener('change', syncPublish);
 
-for (const field of form ? form.querySelectorAll('[data-tpl-field]') : []) {
+for (const field of tplFields) {
   field.addEventListener('input', syncStructuredToJson);
   field.addEventListener('change', syncStructuredToJson);
 }
 
 rawJsonArea?.addEventListener('input', () => {
   if (tplModeInput) tplModeInput.value = 'json';
+  setStructuredConstraintsActive(false);
 });
 rawJsonArea?.addEventListener('blur', () => {
   if (rawJsonArea.value.trim()) applyJsonToStructuredFields(rawJsonArea.value);
 });
 
-syncMode();
+syncMode(false);

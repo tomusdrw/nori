@@ -171,17 +171,34 @@ func TestFeatureLayouts(t *testing.T) {
 			mode.dispatchEvent(new Event('change'));
 			const portInput = document.querySelector('[name="tpl_internal_port"]');
 			const pgFields = document.querySelector('[data-postgres-fields]');
+			const rawJson = document.querySelector('[data-template-raw-json]');
 			checkLayout(portInput && !portInput.disabled && pgFields && pgFields.hidden, 'single_container shows app fields without postgres');
+			checkLayout(rawJson && rawJson.value.includes('"version": 1'), 'switching to single_container populates raw json');
 			portInput.value = '8080';
 			portInput.dispatchEvent(new Event('input', { bubbles: true }));
-			const rawJson = document.querySelector('[data-template-raw-json]');
 			checkLayout(rawJson && rawJson.value.includes('"internal_port": 8080'), 'structured input syncs raw json');
-			rawJson.value = '{"version":1,"internal_port":9000,"restart_policy":"always","health":{"command":"true","timeout_seconds":10}}';
-			rawJson.dispatchEvent(new Event('input', { bubbles: true }));
-			checkLayout(document.querySelector('[data-template-config-mode]').value === 'json', 'raw json edit switches mode to json');
 			mode.value = 'postgres';
 			mode.dispatchEvent(new Event('change'));
 			checkLayout(!pgFields.hidden && !document.querySelector('[name="tpl_pg_image"]').disabled, 'postgres shows db fields');
+			checkLayout(rawJson.value.includes('"postgres"'), 'switching to postgres syncs postgres block into raw json');
+			// Editing raw JSON to remove volumes and set out-of-range port must clear old volumes on blur and not block submission via closed-disclosure structured constraints.
+			const volInput = document.querySelector('[name="tpl_volumes"]');
+			volInput.value = 'data:/var/lib/app';
+			volInput.dispatchEvent(new Event('input', { bubbles: true }));
+			rawJson.value = '{"version":1,"internal_port":9000,"restart_policy":"always","health":{"command":"true","timeout_seconds":10},"proxy":{"network":"p","domain":"a.example","port":70000}}';
+			rawJson.dispatchEvent(new Event('input', { bubbles: true }));
+			checkLayout(document.querySelector('[data-template-config-mode]').value === 'json', 'raw json edit switches mode to json');
+			rawJson.dispatchEvent(new Event('blur'));
+			checkLayout(volInput.value === '', 'raw json omitting volumes clears structured volumes');
+			const proxyPort = document.querySelector('[name="tpl_proxy_port"]');
+			checkLayout(proxyPort.checkValidity(), 'json mode does not let structured min/max block raw json submit');
+			// Triggering invalid on a field inside a closed disclosure opens the disclosure.
+			const iconInput = document.querySelector('[name="icon_url"]');
+			const orgDetails = iconInput.closest('details');
+			orgDetails.open = false;
+			iconInput.value = 'not-a-url';
+			iconInput.checkValidity();
+			checkLayout(orgDetails.open, 'invalid event opens closed ancestor disclosure');
 		`},
 		{"services", "Services", layoutDashboard(), `
 			const updateCard = document.querySelector('.service-card');
