@@ -345,7 +345,8 @@ func TestMCPExecAndOneShotTools(t *testing.T) {
 	out := sc["stdout"].(string)
 	if !sc["truncated"].(bool) || len(out) > mcpLogLimit || strings.Contains(out, secretVal[:4]) {
 		// Note: "x"..."supe" ends at mcpLogLimit; redaction replaces the overlapping secret prefix.
-		t.Fatalf("boundary redaction failed: len=%d trunc=%t tail=%q", len(out), sc["truncated"], out[len(out)-20:])
+		tail := out[max(0, len(out)-20):]
+		t.Fatalf("boundary redaction failed: len=%d trunc=%t tail=%q", len(out), sc["truncated"], redactTest(tail))
 	}
 
 	// Longer secret written during truncated execution fails closed.
@@ -442,7 +443,7 @@ func TestMCPExecAndOneShotTools(t *testing.T) {
 		}
 	}
 	if !hasTimeout || !hasOneShot || !hasPullFailure {
-		t.Fatalf("missing expected audit rows (timeout=%t oneshot=%t pullFailure=%t): %+v", hasTimeout, hasOneShot, hasPullFailure, audits)
+		t.Fatalf("missing expected audit rows (timeout=%t oneshot=%t pullFailure=%t count=%d)", hasTimeout, hasOneShot, hasPullFailure, len(audits))
 	}
 	logs := logBuf.String()
 	if !strings.Contains(logs, "WARNING: mcp exec_container_command") || !strings.Contains(logs, "WARNING: mcp run_one_shot") || !strings.Contains(logs, "pull failure audit") {
