@@ -263,7 +263,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			failure(w, 405, "invalid_request")
 			return
 		}
-		writeJSON(w, 200, map[string]any{"issuer": c.PublicURL, "authorization_endpoint": c.PublicURL + "/oauth/authorize", "token_endpoint": c.PublicURL + "/oauth/token", "registration_endpoint": c.PublicURL + "/oauth/register", "revocation_endpoint": c.PublicURL + "/oauth/revoke", "response_types_supported": []string{"code"}, "grant_types_supported": []string{"authorization_code", "refresh_token"}, "code_challenge_methods_supported": []string{"S256"}, "token_endpoint_auth_methods_supported": []string{"none", "client_secret_basic"}, "revocation_endpoint_auth_methods_supported": []string{"none", "client_secret_basic"}, "scopes_supported": scopes})
+		writeJSON(w, 200, map[string]any{"issuer": c.PublicURL, "authorization_endpoint": c.PublicURL + "/oauth/authorize", "token_endpoint": c.PublicURL + "/oauth/token", "registration_endpoint": c.PublicURL + "/oauth/register", "revocation_endpoint": c.PublicURL + "/oauth/revoke", "response_types_supported": []string{"code"}, "grant_types_supported": []string{"authorization_code", "refresh_token"}, "code_challenge_methods_supported": []string{"S256"}, "resource_indicators_supported": true, "token_endpoint_auth_methods_supported": []string{"none", "client_secret_basic"}, "revocation_endpoint_auth_methods_supported": []string{"none", "client_secret_basic"}, "scopes_supported": scopes})
 	case "/.well-known/oauth-protected-resource", "/.well-known/oauth-protected-resource/mcp":
 		if r.Method != "GET" {
 			failure(w, 405, "invalid_request")

@@ -50,6 +50,9 @@ func (s *Server) token(w http.ResponseWriter, r *http.Request, c store.MCPConfig
 		return
 	}
 	p := r.PostForm
+	if p.Get("resource") == "" {
+		p.Set("resource", c.PublicURL+"/mcp")
+	}
 	kind, raw := "", ""
 	switch p.Get("grant_type") {
 	case "authorization_code":
