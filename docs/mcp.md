@@ -45,6 +45,8 @@ on an already initialized client connection.
   its parameter whitelist, and its CSP/frame restrictions when changing it.
 - Codes bind client, exact registered redirect, S256 challenge, resource,
   scope and current epoch. Tokens bind client, resource, scope and epoch.
+  An omitted `resource` defaults to the sole `PublicURL + "/mcp"` resource;
+  a present value must match it exactly.
   Refresh may narrow scopes but cannot add permissions or extend the original
   grant deadline.
 - `ConsumeOAuth` is a conditional database write, not a read followed by an

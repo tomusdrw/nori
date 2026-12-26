@@ -735,8 +735,9 @@ discovers the authorization endpoints, registers itself, and opens Nori in your
 browser. Sign in with the existing administrator password and approve or deny
 the requested permissions. Public clients use Authorization Code with mandatory
 S256 PKCE; confidential clients can use `client_secret_basic`, also with PKCE.
-The `resource` parameter must be the exact public URL followed by `/mcp` during
-authorization, code exchange, and refresh.
+The `resource` parameter, when present, must be the exact public URL followed by
+`/mcp` during authorization, code exchange, and refresh. Clients that omit it
+default to that single resource.
 
 | Scope | Access |
 |-------|--------|

@@ -50,6 +50,13 @@ func (s *Server) authorize(w http.ResponseWriter, r *http.Request, c store.MCPCo
 		failure(w, 400, "invalid_request")
 		return
 	}
+	// Clients MUST send resource (RFC 8707), but this server has exactly one
+	// resource, so an omitted parameter defaults to it instead of failing
+	// the whole flow with a bare invalid_request. A present value must
+	// still match exactly, checked below.
+	if p.Get("resource") == "" {
+		p.Set("resource", c.PublicURL+"/mcp")
+	}
 	cl, err := s.getClient(r.Context(), p.Get("client_id"), c)
 	if err != nil || !slices.Contains(cl.Client.Redirects, p.Get("redirect_uri")) {
 		failure(w, 400, "invalid_request")
