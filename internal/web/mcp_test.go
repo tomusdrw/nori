@@ -60,7 +60,7 @@ func TestMCPServiceLifecycleAndScopes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(listed.Tools) != 47 {
+	if len(listed.Tools) != 49 {
 		t.Fatalf("tools=%d", len(listed.Tools))
 	}
 	if !strings.Contains(session.InitializeResult().Instructions, templateGuideHint) || !strings.Contains(session.InitializeResult().Instructions, "get_nginx_proxy_guide") {

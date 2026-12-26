@@ -80,6 +80,7 @@ type Client interface {
 	ConnectSelfToNetwork(ctx context.Context, selfContainer, networkName string) error
 	SelfNetworks(ctx context.Context, selfContainer string) ([]string, error)
 	ManagedClient
+	ExecClient
 }
 
 type realClient struct{ cli *client.Client }

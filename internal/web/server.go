@@ -61,6 +61,13 @@ type Server struct {
 	router          chi.Router
 	backups         *backupPages
 	publisher       Publisher
+	selfContainer   string
+}
+
+// SetSelfContainer records Nori's own container ID or name so container exec
+// tools refuse to target the running Nori instance even through another service.
+func (s *Server) SetSelfContainer(container string) {
+	s.selfContainer = strings.TrimSpace(container)
 }
 
 // SetPublisher connects the port-based HTTP reverse-proxy manager to the web

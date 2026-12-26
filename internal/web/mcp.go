@@ -156,6 +156,10 @@ func addNoriTool[I any](s *Server, server *mcp.Server, name, description, scope 
 				serviceID = v.ServiceID
 			case mcpApplyConfigRevision:
 				serviceID = v.ServiceID
+			case mcpExecContainer:
+				serviceID = v.ServiceID
+			case mcpRunOneShot:
+				serviceID = v.ServiceID
 			}
 			log.Printf("mcp: client=%q tool=%s service_id=%d success=%t", identity.ClientID, name, serviceID, err == nil)
 		}
@@ -196,7 +200,7 @@ func addNoriTool[I any](s *Server, server *mcp.Server, name, description, scope 
 			result["keys"] = redactMCPResult(result["keys"], redactor, false)
 			return nil, result, nil
 		}
-		return nil, redactMCPResult(safe, redactor, name == "get_deployment" || name == "get_container_logs"), nil
+		return nil, redactMCPResult(safe, redactor, name == "get_deployment" || name == "get_container_logs" || name == "exec_container_command" || name == "run_one_shot"), nil
 	})
 }
 
@@ -214,6 +218,7 @@ func (s *Server) newMCPHandler() http.Handler {
 	s.addMCPBackupAdministration(server)
 	s.addMCPBackupRecovery(server)
 	s.addMCPServiceDiagnostics(server)
+	s.addMCPExecTools(server)
 	addNoriTool(s, server, "get_publish_pool", "Inspect Nori's pre-registered HTTP publish port pool, shared publish network, available capacity, and current per-service port assignments. Services that opt in via publish_enabled receive a persistent HTTP reverse-proxy port routed over the publish network; custom deploy scripts receive NORI_PUBLISH_NETWORK, NORI_PUBLISH_PORT, and NORI_PUBLISH_TARGET_PORT.", mcpauth.ScopeRead, func(ctx context.Context, _ struct{}) (any, error) {
 		if s.publisher == nil {
 			return s.publishPoolSnapshot(ctx), nil
@@ -669,7 +674,7 @@ func redactMCPValue(value any, r *envfile.Redactor, logsRedacted, containers boo
 	case map[string]any:
 		for key := range v {
 			// Logs have already been redacted with their truncation context.
-			if logsRedacted && (key == "Log" || key == "logs") {
+			if logsRedacted && (key == "Log" || key == "logs" || key == "stdout" || key == "stderr") {
 				continue
 			}
 			// Container IDs, names and digests are structural, not secret:
