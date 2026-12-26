@@ -127,6 +127,7 @@ func TestRealClientInspectExecAndOneShot(t *testing.T) {
 	}
 
 	hangMode := false
+	waitEmptyErr := false
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		path := r.URL.Path
 		switch {
@@ -167,7 +168,9 @@ func TestRealClientInspectExecAndOneShot(t *testing.T) {
 		case strings.HasSuffix(path, "/exec/exec-1/json"):
 			_ = json.NewEncoder(w).Encode(map[string]any{"Running": false, "ExitCode": 7})
 		case strings.HasSuffix(path, "/images/local:1/json"):
-			_ = json.NewEncoder(w).Encode(map[string]any{"Id": "sha256:local"})
+			_ = json.NewEncoder(w).Encode(map[string]any{"Id": "sha256:local", "Config": map[string]any{"Volumes": map[string]any{}}})
+		case strings.HasSuffix(path, "/images/withvol:1/json"):
+			_ = json.NewEncoder(w).Encode(map[string]any{"Id": "sha256:withvol", "Config": map[string]any{"Volumes": map[string]any{"/var/lib/postgresql/data": map[string]any{}}}})
 		case strings.HasSuffix(path, "/images/absent:1/json"):
 			w.WriteHeader(http.StatusNotFound)
 			_ = json.NewEncoder(w).Encode(map[string]string{"message": "No such image"})
@@ -198,9 +201,14 @@ func TestRealClientInspectExecAndOneShot(t *testing.T) {
 			record("oneshot-wait")
 			mu.Lock()
 			hang := hangMode
+			emptyErr := waitEmptyErr
 			mu.Unlock()
 			if hang {
 				<-r.Context().Done()
+				return
+			}
+			if emptyErr {
+				_ = json.NewEncoder(w).Encode(map[string]any{"StatusCode": 0, "Error": map[string]any{"Message": ""}})
 				return
 			}
 			_ = json.NewEncoder(w).Encode(map[string]any{"StatusCode": 3})
@@ -211,7 +219,7 @@ func TestRealClientInspectExecAndOneShot(t *testing.T) {
 			mu.Unlock()
 			w.WriteHeader(http.StatusNoContent)
 		case r.Method == http.MethodDelete && strings.HasSuffix(path, "/containers/os-1"):
-			record("oneshot-remove:" + r.URL.Query().Get("force"))
+			record("oneshot-remove:" + r.URL.Query().Get("force") + ":" + r.URL.Query().Get("v"))
 			w.WriteHeader(http.StatusNoContent)
 		default:
 			t.Errorf("unexpected Docker API request: %s %s", r.Method, r.URL.String())
@@ -283,10 +291,42 @@ func TestRealClientInspectExecAndOneShot(t *testing.T) {
 		t.Fatalf("oneshot res = %+v", res)
 	}
 	assertOneShotHardening(t, oneShotCreateBody)
-	wantOrder := []string{"oneshot-create", "oneshot-attach", "oneshot-start", "oneshot-wait", "oneshot-remove:1"}
+	wantOrder := []string{"oneshot-create", "oneshot-attach", "oneshot-start", "oneshot-wait", "oneshot-remove:1:1"}
 	if strings.Join(events, ",") != strings.Join(wantOrder, ",") {
 		t.Fatalf("events = %v, want %v", events, wantOrder)
 	}
+
+	// Image-declared VOLUME directives must be masked with read-only tmpfs.
+	events = nil
+	res, err = dk.RunOneShot(ctx, OneShotRequest{
+		ServiceName: "api", Image: "withvol:1", Command: []string{"env"}, OutputLimit: 1024, Lookahead: 16,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	hc, _ := oneShotCreateBody["HostConfig"].(map[string]any)
+	mounts, _ := hc["Mounts"].([]any)
+	if len(mounts) != 1 {
+		t.Fatalf("expected 1 masked mount for image VOLUME, got %+v", mounts)
+	}
+	m, _ := mounts[0].(map[string]any)
+	opts, _ := m["TmpfsOptions"].(map[string]any)
+	if m["Type"] != "tmpfs" || m["Target"] != "/var/lib/postgresql/data" || m["ReadOnly"] != true || int64(opts["SizeBytes"].(float64)) != 1024 {
+		t.Fatalf("unexpected masked volume mount: %+v", m)
+	}
+
+	// Non-nil ContainerWait error with empty Message must still fail.
+	mu.Lock()
+	waitEmptyErr = true
+	mu.Unlock()
+	if _, err := dk.RunOneShot(ctx, OneShotRequest{
+		ServiceName: "api", Image: "local:1", Command: []string{"env"}, OutputLimit: 1024, Lookahead: 16,
+	}); err == nil || !strings.Contains(err.Error(), "container wait failed") {
+		t.Fatalf("empty wait error = %v, want container wait failed", err)
+	}
+	mu.Lock()
+	waitEmptyErr = false
+	mu.Unlock()
 
 	// Timeout tests for both ExecContainer and RunOneShot.
 	mu.Lock()
@@ -298,8 +338,8 @@ func TestRealClientInspectExecAndOneShot(t *testing.T) {
 	defer cancel()
 	if _, err := dk.ExecContainer(tctx, ExecRequest{
 		ContainerID: target.ID, Command: []string{"sleep", "30"}, OutputLimit: 1024, Lookahead: 16,
-	}); !errors.Is(err, ErrExecTimeout) {
-		t.Fatalf("exec timeout err = %v, want ErrExecTimeout", err)
+	}); !errors.Is(err, ErrExecTimeout) || !strings.Contains(err.Error(), "exec process may still be running") {
+		t.Fatalf("exec timeout err = %v, want ErrExecTimeout noting process may still be running", err)
 	}
 
 	tctx2, cancel2 := context.WithTimeout(ctx, 120*time.Millisecond)
@@ -314,8 +354,8 @@ func TestRealClientInspectExecAndOneShot(t *testing.T) {
 	if killedSignal != "SIGKILL" {
 		t.Fatalf("killedSignal = %q, want SIGKILL", killedSignal)
 	}
-	if !strings.Contains(strings.Join(events, ","), "oneshot-remove:1") {
-		t.Fatalf("timeout did not remove container: %v", events)
+	if !strings.Contains(strings.Join(events, ","), "oneshot-remove:1:1") {
+		t.Fatalf("timeout did not remove container and volumes: %v", events)
 	}
 }
 

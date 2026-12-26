@@ -211,7 +211,11 @@ func (s *Server) finalizeExecResult(ctx context.Context, tool string, svc *store
 	if execErr != nil {
 		exitCode = -1
 		if timedOut {
-			errMsg = fmt.Sprintf("command timed out after %ds", timeoutSec)
+			if tool == "exec_container_command" {
+				errMsg = fmt.Sprintf("command timed out after %ds (exec process may still be running in the container)", timeoutSec)
+			} else {
+				errMsg = fmt.Sprintf("command timed out after %ds", timeoutSec)
+			}
 		} else {
 			errMsg = redactor.Redact(execErr.Error())
 		}
@@ -234,7 +238,7 @@ func (s *Server) finalizeExecResult(ctx context.Context, tool string, svc *store
 	auditErr := s.recordExecAudit(ctx, auditEntry)
 	if execErr != nil {
 		if timedOut {
-			return nil, fmt.Errorf("command timed out after %ds", timeoutSec)
+			return nil, errors.New(errMsg)
 		}
 		if tool == "run_one_shot" {
 			return nil, errors.New("could not run one-shot container")
@@ -343,6 +347,8 @@ func (s *Server) addMCPExecTools(server *mcp.Server) {
 			execImage := image
 			runCtx, runCancel := context.WithTimeout(ctx, time.Duration(timeoutSec)*time.Second)
 			defer runCancel()
+			previousMax := mcpLogRedactor(ctx).MaxLen
+			startedAt := time.Now().UTC()
 			if !exists {
 				watchedNorm := ""
 				if svc.WatchedImage != "" {
@@ -353,14 +359,12 @@ func (s *Server) addMCPExecTools(server *mcp.Server) {
 				}
 				if err := s.docker.Pull(runCtx, svc.WatchedImage); err != nil {
 					if errors.Is(runCtx.Err(), context.DeadlineExceeded) {
-						return nil, fmt.Errorf("command timed out after %ds", timeoutSec)
+						err = fmt.Errorf("%w: %v", docker.ErrExecTimeout, runCtx.Err())
 					}
-					return nil, errors.New("could not pull service watched_image")
+					return s.finalizeExecResult(ctx, "run_one_shot", svc, svc.WatchedImage, in.Command, reason, timeoutSec, previousMax, startedAt, docker.ExecResult{Duration: time.Since(startedAt)}, err)
 				}
 				execImage = svc.WatchedImage
 			}
-			previousMax := mcpLogRedactor(ctx).MaxLen
-			startedAt := time.Now().UTC()
 			res, execErr := s.docker.RunOneShot(runCtx, docker.OneShotRequest{
 				ServiceName: svc.Name,
 				Image:       execImage,

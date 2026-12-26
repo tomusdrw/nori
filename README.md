@@ -828,7 +828,10 @@ thresholds, and inspect revision timestamps. See the
     (required), `reason` (required).
   - Always enforces `--network none`, `--read-only`, `--user 1000:1000`,
     `--cap-drop ALL`, `--security-opt no-new-privileges`, `--memory 512m`,
-    `--pids-limit 64`, no mounts, and no environment variables from the service.
+    `--pids-limit 64`, no user or service mounts, and no environment variables
+    from the service. Any image-declared `VOLUME` targets are masked with
+    read-only `tmpfs` mounts and cleanup uses `RemoveVolumes: true` so no
+    writable anonymous host volumes are created or leaked.
   - Ephemeral containers are labeled with `nori.role=one-shot` and
     `nori.one-shot-service` (never `nori.service`) and are force-removed on exit
     or timeout.
@@ -836,9 +839,11 @@ thresholds, and inspect revision timestamps. See the
 Both tools return `exit_code`, `stdout`, `stderr` (separated), `duration_ms`,
 and `truncated`. Combined output across `stdout` and `stderr` is capped at
 256 KiB and redacts known current `.env` values across all services (including
-values crossing the truncation boundary). On timeout, the stream is aborted (and
-one-shot containers are killed with `SIGKILL` and removed) and a timeout error is
-returned. Every execution attempt writes a redacted audit record (`service_id`,
+values crossing the truncation boundary). On timeout, `exec_container_command`
+closes the attach stream and reports that the in-container exec process may
+still be running (Docker cannot kill an individual exec process without stopping
+the container); `run_one_shot` sends `SIGKILL`, removes the ephemeral container
+and its volumes, and returns a timeout error. Every execution attempt writes a redacted audit record (`service_id`,
 `service_name`, `tool`, `client_id`, target container/image, `command`, `reason`,
 `exit_code`, `timed_out`, `truncated`, `error`, timestamp, duration) to Nori's
 SQLite `exec_audit` table and emits a `WARNING:` line in Nori's server logs.

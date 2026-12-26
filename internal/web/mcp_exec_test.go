@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"log"
 	"net/http"
 	"net/http/httptest"
@@ -303,10 +304,16 @@ func TestMCPExecAndOneShotTools(t *testing.T) {
 		"confirm":        true,
 		"reason":         "check with " + secretVal,
 	}, false)
+	redactTest := func(s string) string {
+		for _, secret := range []string{secretVal, otherSecret, "multi-line-a", "multi-line-b"} {
+			s = strings.ReplaceAll(s, secret, "[REDACTED]")
+		}
+		return s
+	}
 	raw, _ := json.Marshal(res)
 	for _, secret := range []string{secretVal, otherSecret, "multi-line-a", "multi-line-b"} {
 		if bytes.Contains(raw, []byte(secret)) {
-			t.Fatalf("exec output leaked secret %q: %s", secret, raw)
+			t.Fatalf("exec output leaked secret: %s", redactTest(string(raw)))
 		}
 	}
 	sc := res.StructuredContent.(map[string]any)
@@ -361,7 +368,7 @@ func TestMCPExecAndOneShotTools(t *testing.T) {
 		"command": []string{"sleep", "30"}, "timeout_sec": 1, "confirm": true, "reason": "timeout test",
 	}, true)
 	timeoutRaw, _ := json.Marshal(timeoutRes)
-	if !bytes.Contains(timeoutRaw, []byte("timed out after 1s")) {
+	if !bytes.Contains(timeoutRaw, []byte("timed out after 1s")) || !bytes.Contains(timeoutRaw, []byte("may still be running")) {
 		t.Fatalf("expected timeout message, got %s", timeoutRaw)
 	}
 	dk.ExecErr = nil
@@ -390,6 +397,15 @@ func TestMCPExecAndOneShotTools(t *testing.T) {
 		t.Fatalf("expected pull of watched_image, ops=%v", dk.Operations)
 	}
 
+	// Non-local watched_image pull failure must still be audited and warned.
+	dk.Operations = nil
+	dk.ManagedErr = errors.New("registry down")
+	call("run_one_shot", map[string]any{
+		"service_id": api.ID, "image": "alpine:3.21",
+		"command": []string{"echo", "pull-fail"}, "confirm": true, "reason": "pull failure audit",
+	}, true)
+	dk.ManagedErr = nil
+
 	// Non-local unrelated image rejected without pull.
 	dk.Operations = nil
 	call("run_one_shot", map[string]any{
@@ -405,11 +421,12 @@ func TestMCPExecAndOneShotTools(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(audits) < 5 {
-		t.Fatalf("expected >=5 audit rows, got %d", len(audits))
+	if len(audits) < 6 {
+		t.Fatalf("expected >=6 audit rows, got %d", len(audits))
 	}
 	hasTimeout := false
 	hasOneShot := false
+	hasPullFailure := false
 	for _, a := range audits {
 		if a.TimedOut && a.ExitCode == -1 {
 			hasTimeout = true
@@ -417,18 +434,21 @@ func TestMCPExecAndOneShotTools(t *testing.T) {
 		if a.Tool == "run_one_shot" {
 			hasOneShot = true
 		}
+		if a.Tool == "run_one_shot" && a.Reason == "pull failure audit" && a.ExitCode == -1 {
+			hasPullFailure = true
+		}
 		if strings.Contains(a.Reason, secretVal) || strings.Contains(strings.Join(a.Command, " "), secretVal) {
-			t.Fatalf("secret leaked into exec_audit: %+v", a)
+			t.Fatalf("secret leaked into exec_audit id=%d", a.ID)
 		}
 	}
-	if !hasTimeout || !hasOneShot {
-		t.Fatalf("missing expected audit rows (timeout=%t oneshot=%t): %+v", hasTimeout, hasOneShot, audits)
+	if !hasTimeout || !hasOneShot || !hasPullFailure {
+		t.Fatalf("missing expected audit rows (timeout=%t oneshot=%t pullFailure=%t): %+v", hasTimeout, hasOneShot, hasPullFailure, audits)
 	}
 	logs := logBuf.String()
-	if !strings.Contains(logs, "WARNING: mcp exec_container_command") || !strings.Contains(logs, "WARNING: mcp run_one_shot") {
-		t.Fatalf("missing WARNING audit log lines: %s", logs)
+	if !strings.Contains(logs, "WARNING: mcp exec_container_command") || !strings.Contains(logs, "WARNING: mcp run_one_shot") || !strings.Contains(logs, "pull failure audit") {
+		t.Fatalf("missing WARNING audit log lines: %s", redactTest(logs))
 	}
 	if strings.Contains(logs, secretVal) || strings.Contains(logs, otherSecret) {
-		t.Fatalf("secret leaked into server logs: %s", logs)
+		t.Fatalf("secret leaked into server logs: %s", redactTest(logs))
 	}
 }

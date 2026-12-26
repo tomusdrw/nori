@@ -7,10 +7,12 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"sort"
 	"strings"
 	"time"
 
 	"github.com/docker/docker/api/types/container"
+	"github.com/docker/docker/api/types/mount"
 	"github.com/docker/docker/api/types/strslice"
 	"github.com/docker/docker/errdefs"
 )
@@ -226,14 +228,14 @@ func (r *realClient) ExecContainer(ctx context.Context, req ExecRequest) (ExecRe
 		attach.Close()
 		<-done
 		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-			return ExecResult{Duration: time.Since(start)}, fmt.Errorf("%w: %v", ErrExecTimeout, ctx.Err())
+			return ExecResult{Duration: time.Since(start)}, fmt.Errorf("%w: %v (exec process may still be running)", ErrExecTimeout, ctx.Err())
 		}
 		return ExecResult{Duration: time.Since(start)}, ctx.Err()
 	}
 
 	if res.err != nil {
 		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-			return ExecResult{Duration: time.Since(start)}, fmt.Errorf("%w: %v", ErrExecTimeout, ctx.Err())
+			return ExecResult{Duration: time.Since(start)}, fmt.Errorf("%w: %v (exec process may still be running)", ErrExecTimeout, ctx.Err())
 		}
 		return ExecResult{Duration: time.Since(start)}, res.err
 	}
@@ -260,7 +262,7 @@ func waitForExecExitCode(ctx context.Context, inspect func(context.Context) (con
 		result, err := inspect(ctx)
 		if err != nil {
 			if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-				return -1, fmt.Errorf("%w: %v", ErrExecTimeout, ctx.Err())
+				return -1, fmt.Errorf("%w: %v (exec process may still be running)", ErrExecTimeout, ctx.Err())
 			}
 			return -1, managedError(err)
 		}
@@ -270,7 +272,7 @@ func waitForExecExitCode(ctx context.Context, inspect func(context.Context) (con
 		select {
 		case <-ctx.Done():
 			if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-				return -1, fmt.Errorf("%w: %v", ErrExecTimeout, ctx.Err())
+				return -1, fmt.Errorf("%w: %v (exec process may still be running)", ErrExecTimeout, ctx.Err())
 			}
 			return -1, ctx.Err()
 		case <-time.After(25 * time.Millisecond):
@@ -319,13 +321,41 @@ func (r *realClient) RunOneShot(ctx context.Context, req OneShotRequest) (ExecRe
 			"nori.one-shot-service": req.ServiceName,
 		},
 	}
+	img, err := r.cli.ImageInspect(ctx, req.Image)
+	if err != nil {
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			return ExecResult{Duration: time.Since(start)}, fmt.Errorf("%w: %v", ErrExecTimeout, ctx.Err())
+		}
+		return ExecResult{Duration: time.Since(start)}, managedError(err)
+	}
+	var maskedMounts []mount.Mount
+	if img.Config != nil && len(img.Config.Volumes) > 0 {
+		targets := make([]string, 0, len(img.Config.Volumes))
+		for target := range img.Config.Volumes {
+			if target != "" {
+				targets = append(targets, target)
+			}
+		}
+		sort.Strings(targets)
+		maskedMounts = make([]mount.Mount, 0, len(targets))
+		for _, target := range targets {
+			maskedMounts = append(maskedMounts, mount.Mount{
+				Type:     mount.TypeTmpfs,
+				Target:   target,
+				ReadOnly: true,
+				TmpfsOptions: &mount.TmpfsOptions{
+					SizeBytes: 1024,
+				},
+			})
+		}
+	}
 	hostCfg := &container.HostConfig{
 		NetworkMode:    "none",
 		ReadonlyRootfs: true,
 		CapDrop:        strslice.StrSlice{"ALL"},
 		SecurityOpt:    []string{"no-new-privileges"},
 		Privileged:     false,
-		Mounts:         nil,
+		Mounts:         maskedMounts,
 		Binds:          nil,
 		Tmpfs:          nil,
 		Resources: container.Resources{
@@ -343,7 +373,7 @@ func (r *realClient) RunOneShot(ctx context.Context, req OneShotRequest) (ExecRe
 	defer func() {
 		cleanupCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		_ = r.cli.ContainerRemove(cleanupCtx, created.ID, container.RemoveOptions{Force: true})
+		_ = r.cli.ContainerRemove(cleanupCtx, created.ID, container.RemoveOptions{Force: true, RemoveVolumes: true})
 	}()
 
 	attach, err := r.cli.ContainerAttach(ctx, created.ID, container.AttachOptions{
@@ -388,20 +418,36 @@ func (r *realClient) RunOneShot(ctx context.Context, req OneShotRequest) (ExecRe
 	}
 
 	// Wait only after ContainerStart; WaitConditionNotRunning returns immediately
-	// if called while the container is still in the created state.
-	waitCh, errCh := r.cli.ContainerWait(ctx, created.ID, container.WaitConditionNotRunning)
+	// if called while the container is still in the created state. Drain the
+	// wait channels if we exit early so the Docker SDK's unbuffered result
+	// send cannot leak its goroutine.
+	waitCtx, waitCancel := context.WithCancel(ctx)
+	waitCh, errCh := r.cli.ContainerWait(waitCtx, created.ID, container.WaitConditionNotRunning)
+	waitConsumed := false
+	defer func() {
+		waitCancel()
+		if !waitConsumed {
+			go func() {
+				select {
+				case <-waitCh:
+				case <-errCh:
+				}
+			}()
+		}
+	}()
 	var waitResp container.WaitResponse
 	select {
 	case waitResp = <-waitCh:
-	case err := <-errCh:
-		if err != nil {
-			abort()
-			if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-				return ExecResult{Duration: time.Since(start)}, fmt.Errorf("%w: %v", ErrExecTimeout, ctx.Err())
-			}
+		waitConsumed = true
+	case err, ok := <-errCh:
+		waitConsumed = true
+		abort()
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			return ExecResult{Duration: time.Since(start)}, fmt.Errorf("%w: %v", ErrExecTimeout, ctx.Err())
+		}
+		if ok && err != nil {
 			return ExecResult{Duration: time.Since(start)}, managedError(err)
 		}
-		abort()
 		return ExecResult{Duration: time.Since(start)}, errors.New("one-shot container did not report an exit status")
 	case <-ctx.Done():
 		abort()
@@ -423,8 +469,12 @@ func (r *realClient) RunOneShot(ctx context.Context, req OneShotRequest) (ExecRe
 		return ExecResult{Duration: time.Since(start)}, ctx.Err()
 	}
 
-	if waitResp.Error != nil && waitResp.Error.Message != "" {
-		return ExecResult{Duration: time.Since(start)}, errors.New(waitResp.Error.Message)
+	if waitResp.Error != nil {
+		msg := strings.TrimSpace(waitResp.Error.Message)
+		if msg == "" {
+			msg = "container wait failed"
+		}
+		return ExecResult{Duration: time.Since(start)}, errors.New(msg)
 	}
 	if res.err != nil {
 		return ExecResult{Duration: time.Since(start)}, res.err

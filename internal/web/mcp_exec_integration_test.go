@@ -189,7 +189,7 @@ func TestMCPExecIntegration(t *testing.T) {
 	}, false)
 	raw, _ := json.Marshal(res)
 	if bytes.Contains(raw, []byte(dbSecret)) {
-		t.Fatalf("secret leaked in exec response: %s", raw)
+		t.Fatalf("secret leaked in exec response: %s", bytes.ReplaceAll(raw, []byte(dbSecret), []byte("[REDACTED]")))
 	}
 	if res.StructuredContent.(map[string]any)["stdout"] != "[REDACTED]\n" {
 		t.Fatalf("expected redacted stdout, got %+v", res.StructuredContent)
@@ -245,6 +245,17 @@ func TestMCPExecIntegration(t *testing.T) {
 		t.Fatalf("expected read-only failure, got %+v", ro)
 	}
 
+	// Verify image-declared VOLUME (/var/lib/postgresql/data) is masked read-only.
+	res = call("run_one_shot", map[string]any{
+		"service_id": svc.ID, "image": imageRef,
+		"command": []string{"touch", "/var/lib/postgresql/data/leak"}, "confirm": true, "reason": "oneshot volume mask",
+	}, false)
+	vol := res.StructuredContent.(map[string]any)
+	volErr := vol["stderr"].(string)
+	if mcpExitCode(t, vol) == 0 || (!strings.Contains(volErr, "Read-only file system") && !strings.Contains(volErr, "Permission denied")) {
+		t.Fatalf("expected masked volume write failure, got %+v", vol)
+	}
+
 	res = call("run_one_shot", map[string]any{
 		"service_id": svc.ID, "image": imageRef,
 		"command": []string{"cat", "/proc/net/route"}, "confirm": true, "reason": "oneshot network none",
@@ -260,7 +271,7 @@ func TestMCPExecIntegration(t *testing.T) {
 	}, false)
 	envRaw, _ := json.Marshal(res)
 	if bytes.Contains(envRaw, []byte(dbSecret)) || bytes.Contains(envRaw, []byte("POSTGRES_PASSWORD")) {
-		t.Fatalf("service env leaked into one-shot container: %s", envRaw)
+		t.Fatalf("service env leaked into one-shot container: %s", bytes.ReplaceAll(envRaw, []byte(dbSecret), []byte("[REDACTED]")))
 	}
 
 	// 7. run_one_shot timeout kills and removes container promptly.
@@ -275,6 +286,7 @@ func TestMCPExecIntegration(t *testing.T) {
 	}
 	leftover, err := rawCli.ContainerList(ctx, container.ListOptions{
 		All:     true,
+		Limit:   1,
 		Filters: filters.NewArgs(filters.Arg("label", "nori.one-shot-service="+svcName)),
 	})
 	if err != nil {
@@ -289,13 +301,13 @@ func TestMCPExecIntegration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(audits) != 10 {
-		t.Fatalf("audit count = %d, want 10", len(audits))
+	if len(audits) != 11 {
+		t.Fatalf("audit count = %d, want 11", len(audits))
 	}
 	for _, a := range audits {
 		rawAudit, _ := json.Marshal(a)
 		if bytes.Contains(rawAudit, []byte(dbSecret)) {
-			t.Fatalf("secret leaked in audit record: %s", rawAudit)
+			t.Fatalf("secret leaked in audit record: %s", bytes.ReplaceAll(rawAudit, []byte(dbSecret), []byte("[REDACTED]")))
 		}
 	}
 }

@@ -493,10 +493,16 @@ SQLite table (`internal/store/exec_audit.go`).
   the service's `watched_image`, sets `NetworkMode: "none"`, `NetworkDisabled:
   true`, `ReadonlyRootfs: true`, `User: "1000:1000"`, `CapDrop: ["ALL"]`,
   `SecurityOpt: ["no-new-privileges"]`, `Privileged: false`, `Memory: 512 MiB`,
-  `PidsLimit: 64`, and no mounts or service env. It intentionally omits
-  `nori.service` so `ListByService` and the outage monitor ignore ephemeral
-  containers. Explicit `defer ContainerRemove(Force: true)` replaces
-  `AutoRemove` to avoid `ContainerWait` races.
+  `PidsLimit: 64`, and no user/service mounts or service env. Image-declared
+  `VOLUME` targets are masked with read-only `tmpfs` mounts so no writable
+  anonymous host volumes are created. It intentionally omits `nori.service` so
+  `ListByService` and the outage monitor ignore ephemeral containers. Explicit
+  `defer ContainerRemove(Force: true, RemoveVolumes: true)` replaces
+  `AutoRemove` to avoid `ContainerWait` races and volume leaks. On timeout,
+  `exec_container_command` closes the attach stream and reports that the exec
+  process may still be running, while `run_one_shot` kills and removes the
+  ephemeral container. `ContainerWait` channels are drained on early exit so
+  canceled waits cannot leak SDK goroutines.
 - **Bounded demux & redaction:** `docker.DemuxStreamsBounded` demultiplexes
   Docker's 8-byte framed stdout/stderr stream without allocating from untrusted
   frame lengths, enforces a combined 256 KiB visible cap with per-stream
