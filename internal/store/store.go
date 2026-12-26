@@ -105,7 +105,7 @@ func Open(path string, key []byte) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	if _, err := db.Exec(schema + oauthSchema + backupSchema + resourceSchema + serviceGroupSchema); err != nil {
+	if _, err := db.Exec(schema + oauthSchema + backupSchema + resourceSchema + serviceGroupSchema + execAuditSchema); err != nil {
 		db.Close()
 		return nil, err
 	}

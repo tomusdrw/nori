@@ -21,6 +21,17 @@ type Fake struct {
 	Operations        []string
 	ManagedErr        error
 	HealthErr         error
+
+	ExecTargets     map[string]ExecTarget
+	LocalImages     map[string]bool
+	ExecFunc        func(context.Context, ExecRequest) (ExecResult, error)
+	ExecResult      ExecResult
+	ExecErr         error
+	ExecRequests    []ExecRequest
+	OneShotFunc     func(context.Context, OneShotRequest) (ExecResult, error)
+	OneShotResult   ExecResult
+	OneShotErr      error
+	OneShotRequests []OneShotRequest
 }
 
 func (f *Fake) EnsurePublishNetwork(_ context.Context, name string) error {
@@ -112,4 +123,62 @@ func (f *Fake) StopByService(ctx context.Context, service string) error {
 	}
 	f.Containers[service] = cs
 	return nil
+}
+
+func (f *Fake) InspectContainerForExec(_ context.Context, ref string) (ExecTarget, error) {
+	if f.Err != nil {
+		return ExecTarget{}, f.Err
+	}
+	if target, ok := f.ExecTargets[ref]; ok {
+		return target, nil
+	}
+	for _, target := range f.ExecTargets {
+		if target.Name == ref || target.ID == ref || (len(ref) >= 12 && strings.HasPrefix(target.ID, ref)) {
+			return target, nil
+		}
+	}
+	return ExecTarget{}, fmt.Errorf("%w: container %s", ErrManagedNotFound, ref)
+}
+
+func (f *Fake) ExecContainer(ctx context.Context, req ExecRequest) (ExecResult, error) {
+	f.ExecRequests = append(f.ExecRequests, req)
+	if f.ExecFunc != nil {
+		return f.ExecFunc(ctx, req)
+	}
+	if f.ExecErr != nil {
+		return f.ExecResult, f.ExecErr
+	}
+	res := f.ExecResult
+	if res.StdoutVisible == 0 && len(res.Stdout) > 0 {
+		res.StdoutVisible = len(res.Stdout)
+	}
+	if res.StderrVisible == 0 && len(res.Stderr) > 0 {
+		res.StderrVisible = len(res.Stderr)
+	}
+	return res, nil
+}
+
+func (f *Fake) ImageExistsLocally(_ context.Context, image string) (bool, error) {
+	if f.Err != nil {
+		return false, f.Err
+	}
+	return f.LocalImages[image], nil
+}
+
+func (f *Fake) RunOneShot(ctx context.Context, req OneShotRequest) (ExecResult, error) {
+	f.OneShotRequests = append(f.OneShotRequests, req)
+	if f.OneShotFunc != nil {
+		return f.OneShotFunc(ctx, req)
+	}
+	if f.OneShotErr != nil {
+		return f.OneShotResult, f.OneShotErr
+	}
+	res := f.OneShotResult
+	if res.StdoutVisible == 0 && len(res.Stdout) > 0 {
+		res.StdoutVisible = len(res.Stdout)
+	}
+	if res.StderrVisible == 0 && len(res.Stderr) > 0 {
+		res.StderrVisible = len(res.Stderr)
+	}
+	return res, nil
 }

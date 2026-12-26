@@ -24,6 +24,7 @@ on an already initialized client connection.
 | Backup storage, disks, and recovery-key tools | `internal/web/mcp_backup_admin.go` |
 | Archive transfer and restore tools | `internal/web/mcp_backup_recovery.go` |
 | Resource measurements, resource settings, and configuration revisions | `internal/web/mcp_diagnostics.go` |
+| Container exec and isolated one-shot tools | `internal/web/mcp_exec.go`, `internal/docker/exec.go`, `internal/store/exec_audit.go` |
 | Port-based HTTP service publishing (`get_publish_pool`, reverse proxy, cookie scrubbing) | `internal/publish/manager.go`, `internal/publish/proxy.go`, `internal/web/mcp.go` |
 | Atomic service saves and conflict detection | `internal/store/service_config.go` |
 | Bounded deployment-log reads | `internal/store/deployment_read.go` |
@@ -469,6 +470,46 @@ GROUP BY kind, used;
 Global revocation in Settings clears capacity but also disconnects every client
 and requires new registration/consent. Do not silently evict approved clients
 or replay-detection records to make room.
+
+## Container command execution
+
+`exec_container_command` and `run_one_shot` live in `internal/web/mcp_exec.go`
+backed by `docker.ExecClient` (`internal/docker/exec.go`) and the `exec_audit`
+SQLite table (`internal/store/exec_audit.go`).
+
+- **Authorization:** both tools require `nori:write` only (never `nori:read` or
+  `nori:secrets`), `confirm: true`, and a non-empty `reason` (max 500 bytes).
+- **No shell:** `command` is validated as a non-empty argv array (max 256 args,
+  64 KiB total, non-blank `argv[0]`, no NUL bytes). For `exec_container_command`,
+  `Cmd` is passed to Docker exec directly; for `run_one_shot`, `Entrypoint` is
+  set to `[argv[0]]` and `Cmd` to `argv[1:]` (empty slice when length is 1) so
+  neither image entrypoints nor shells wrap user arguments.
+- **Target & self-service guards:** `exec_container_command` inspects the target
+  container directly, confirms `nori.service == svc.Name` and any
+  `nori.service-id` matches `svc.ID`, rejects non-running containers and
+  `manually_stopped` services, and rejects `svc.IsSelf`, `nori.service == nori`,
+  and Nori's own container ID/name (`Server.SetSelfContainer`).
+- **One-shot hardening:** `run_one_shot` allows only locally present images or
+  the service's `watched_image`, sets `NetworkMode: "none"`, `NetworkDisabled:
+  true`, `ReadonlyRootfs: true`, `User: "1000:1000"`, `CapDrop: ["ALL"]`,
+  `SecurityOpt: ["no-new-privileges"]`, `Privileged: false`, `Memory: 512 MiB`,
+  `PidsLimit: 64`, and no mounts or service env. It intentionally omits
+  `nori.service` so `ListByService` and the outage monitor ignore ephemeral
+  containers. Explicit `defer ContainerRemove(Force: true)` replaces
+  `AutoRemove` to avoid `ContainerWait` races.
+- **Bounded demux & redaction:** `docker.DemuxStreamsBounded` demultiplexes
+  Docker's 8-byte framed stdout/stderr stream without allocating from untrusted
+  frame lengths, enforces a combined 256 KiB visible cap with per-stream
+  lookahead for boundary-spanning secrets, and fails closed if a newly written
+  longer secret appears during a truncated execution. Redaction uses
+  `redactor.Window` directly; `redactMCPValue` skips `stdout`/`stderr` for these
+  tools to avoid corrupting placeholders.
+- **Audit trail:** records are stored in `exec_audit` (intentionally separate
+  from `deployment` so executions never affect rollback state, `LastDeploy`, or
+  resource deployment markers, and without `ON DELETE CASCADE` so deleting a
+  service preserves its history). Timeouts persist using
+  `context.WithoutCancel(ctx)`. Command elements, reason, and error text are
+  redacted before persistence and before emitting the `WARNING:` log line.
 
 ## Verification
 

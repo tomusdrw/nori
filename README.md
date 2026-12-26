@@ -742,7 +742,7 @@ default to that single resource.
 | Scope | Access |
 |-------|--------|
 | `nori:read` | Service configuration, resource measurements, backup policies and history, deployment history, configuration revision metadata, explicitly requested logs |
-| `nori:write` | Create/update/delete services, configure resource alerts, configure and run backups, retry backup uploads, replace environment configuration, start/stop containers, deploy, roll back images |
+| `nori:write` | Create/update/delete services, configure resource alerts, configure and run backups, retry backup uploads, replace environment configuration, start/stop containers, deploy, roll back images, execute commands in service containers (`exec_container_command`), run isolated one-shot containers (`run_one_shot`) |
 | `nori:secrets` | Set a value for an existing environment variable or apply an environment revision. Also requires `nori:write`. Values are never returned. |
 | `nori:backup_admin` | Read S3 settings and the private backup recovery key with `nori:read`. Configure S3 storage with `nori:write`. |
 
@@ -771,6 +771,7 @@ the Docker host. These tools do not sandbox a client granted write access.
 Service tools include `list_services`, `get_service`, `create_service`,
 `update_service`, `delete_service`, `start_service`, `stop_service`,
 `deploy_service`, `rollback_service`, `list_deployments`, `get_deployment`, `get_container_logs`,
+`exec_container_command`, `run_one_shot`,
 `get_service_environment`, `set_service_environment`, `set_service_secret`,
 `get_deployment_template_guide`, `get_nginx_proxy_guide`, `preview_service_template`, `convert_service_to_custom`, `get_service_backup_policy`,
 `update_service_backup_policy`, `create_service_backup`, `list_service_backups`,
@@ -794,6 +795,53 @@ sources. See the [backup policy tools](docs/mcp.md#service-backup-policies).
 Agents can also read the latest service measurements, configure alert
 thresholds, and inspect revision timestamps. See the
 [service diagnostics tools](docs/mcp.md#service-diagnostics).
+
+### Container command execution
+
+> **Risk warning:** `exec_container_command` executes arbitrary binaries inside a
+> live service container with that container's default user, network access,
+> filesystem, and runtime environment. Misuse can modify or corrupt live data or
+> disrupt production traffic. Both execution tools therefore require `nori:write`,
+> explicit `confirm: true`, and a non-empty `reason` on every call. Neither tool
+> accepts `nori:read` or `nori:secrets`.
+
+- **`exec_container_command`** runs a command inside a running container owned by
+  the selected service (`nori.service` equals the service name, and
+  `nori.service-id`, when set, matches the service ID).
+  - Parameters: `service_id` (required), `container_name` (takes precedence) or
+    `container_id`, `command` (non-empty argv string array; never a shell string),
+    `timeout_sec` (default `30`, max `300`), `confirm: true` (required), `reason`
+    (short non-empty text, max 500 bytes, required).
+  - Rejects stopped/paused/restarting containers, foreign containers (including
+    another service's database), manually stopped services (`manually_stopped`),
+    the managed Nori self-service, and Nori's own container (`IsSelf` /
+    `NORI_SELF_CONTAINER`).
+  - Runs directly via Docker exec (`execve`, no `sh -c`) as the container's
+    default user, with `--privileged` disabled, no extra environment variables,
+    no new mounts, and the container's default working directory.
+- **`run_one_shot`** runs an ephemeral container (`--rm`) for isolated checks or
+  utilities without touching live service containers.
+  - Parameters: `service_id` (required, used for attribution/audit and
+    `watched_image` matching), `image` (must already exist locally or match the
+    service's `watched_image`), `command` (non-empty argv string array; never a
+    shell string), `timeout_sec` (default `30`, max `300`), `confirm: true`
+    (required), `reason` (required).
+  - Always enforces `--network none`, `--read-only`, `--user 1000:1000`,
+    `--cap-drop ALL`, `--security-opt no-new-privileges`, `--memory 512m`,
+    `--pids-limit 64`, no mounts, and no environment variables from the service.
+  - Ephemeral containers are labeled with `nori.role=one-shot` and
+    `nori.one-shot-service` (never `nori.service`) and are force-removed on exit
+    or timeout.
+
+Both tools return `exit_code`, `stdout`, `stderr` (separated), `duration_ms`,
+and `truncated`. Combined output across `stdout` and `stderr` is capped at
+256 KiB and redacts known current `.env` values across all services (including
+values crossing the truncation boundary). On timeout, the stream is aborted (and
+one-shot containers are killed with `SIGKILL` and removed) and a timeout error is
+returned. Every execution attempt writes a redacted audit record (`service_id`,
+`service_name`, `tool`, `client_id`, target container/image, `command`, `reason`,
+`exit_code`, `timed_out`, `truncated`, `error`, timestamp, duration) to Nori's
+SQLite `exec_audit` table and emits a `WARNING:` line in Nori's server logs.
 
 Authorization codes expire after five minutes and can be exchanged only once.
 Access tokens expire after at most ten minutes, or when the grant expires if
